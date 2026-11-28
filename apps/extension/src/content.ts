@@ -2,7 +2,7 @@ import {
   assertMasked, decideRoute, DEFAULT_POLICY, detectPatterns, ENTITY_TYPES, heuristicRisk, mask, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
-import { getSettings, siteOn, type AnswerRes, type StatusRes } from './msg';
+import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
 import { SITES } from './sites';
 
 const HOST = location.hostname.replace(/^www\./, '');
@@ -13,7 +13,19 @@ let policy: Policy = DEFAULT_POLICY;
 let bypass = false;
 let enabled = false;
 
-const send = <T,>(msg: object): Promise<T> => chrome.runtime.sendMessage(msg);
+// Logs counts and types only, never prompt text or values.
+const log = (...a: unknown[]) => console.info('[maskr]', ...a);
+
+/** Rejects on no reply, a non-object reply or a timeout, so callers always reach their fallback. */
+function send<T>(msg: Req, ms = 15000): Promise<T> {
+  return Promise.race([
+    chrome.runtime.sendMessage(msg).then((res) => {
+      if (!res || typeof res !== 'object') throw new Error(`no reply to ${msg.kind}`);
+      return res as T;
+    }),
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${msg.kind} timed out`)), ms)),
+  ]);
+}
 
 async function refresh() {
   enabled = siteOn(await getSettings(), HOST);
@@ -55,8 +67,12 @@ function submit(el: HTMLElement): boolean {
 
 async function analyze(text: string): Promise<Analysis> {
   const res = await send<Analysis | { error: string }>({ kind: 'analyze', text }).catch((e) => ({ error: String(e) }));
-  if (!('error' in res)) return res;
+  if (!('error' in res)) {
+    log(`analyze: ${res.detector}, ${res.entities.length} items [${res.entities.map((e) => e.type)}], risk ${res.risk}`);
+    return res;
+  }
   // Extension pages unreachable: still mask with patterns, never send raw.
+  log('analyze fell back to local patterns:', res.error);
   const entities = detectPatterns(text, policy.custom_terms);
   return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
 }
@@ -65,6 +81,7 @@ async function intercept(e: Event, el: HTMLElement) {
   if (bypass || !enabled) return;
   const text = readText(el);
   if (!text) return;
+  log(`submit intercepted (${e.type})`);
   e.preventDefault();
   e.stopImmediatePropagation();
   chip(t('composer.analyzing'));
@@ -92,10 +109,13 @@ document.addEventListener('click', (e) => {
 document.addEventListener('paste', (e) => {
   const el = inputFrom(e.target);
   if (!el || !enabled) return;
+  log('paste detected');
+  chip(t('composer.analyzing'));
   setTimeout(async () => {
     const text = readText(el);
     const a = await analyze(text);
     if (a.entities.length) chip(t('review.items', { n: a.entities.length }), () => openPanel(el, text, a));
+    else hideChip();
   }, 50);
 }, true);
 
@@ -179,7 +199,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
     const res = mask(text, entities, vault);
     assertMasked(res.masked, entities);
     vault = res.vault;
-    send({ kind: 'stats', delta: statsDelta(entities, 'cloud') });
+    send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
     if (writeText(el, res.masked) && submit(el)) {
       chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
       return;
@@ -193,7 +213,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
     render(h('div', { className: 'muted', textContent: '…' }));
     const res = await send<AnswerRes>({ kind: 'answerLocal', text });
     if ('error' in res) return render(h('div', { className: 'warn', textContent: t('error.nanoUnavailable') }));
-    send({ kind: 'stats', delta: statsDelta(entities, 'device') });
+    send({ kind: 'stats', delta: statsDelta(entities, 'device') }).catch(log);
     render(h('div', {}, h('span', { className: 'badge device', textContent: `● ${t('badge.device')}` }), h('div', { className: 'answer', textContent: res.text })));
   }
 
@@ -251,4 +271,4 @@ function restoreAll() {
 new MutationObserver(() => { clearTimeout(timer); timer = window.setTimeout(restoreAll, 250); })
   .observe(document.body, { subtree: true, childList: true, characterData: true });
 
-refresh();
+refresh().then(() => log(`content script ready on ${HOST}, protection ${enabled ? 'on' : 'off'}`));
