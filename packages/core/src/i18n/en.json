@@ -22,6 +22,7 @@
   "review.inserted": "Private details are already hidden in the message box. Nothing is sent yet: press Send masked, or {site}'s own send button.",
   "review.items": "maskr · {n} items found",
   "review.cloudSees": "The cloud will see",
+  "review.youWrote": "Your message (stays on your device)",
   "review.keep": "Keep on device",
   "review.send": "Send masked",
   "review.add": "Add item",

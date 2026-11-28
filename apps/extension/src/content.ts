@@ -1,5 +1,5 @@
 import {
-  decideRoute, dedupe, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, riskLevel, statsDelta, t, TOKEN_RE,
+  decideRoute, dedupe, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, restoreParts, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
 import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
@@ -274,6 +274,7 @@ shadow.innerHTML = `<style>
 .item { display: grid; grid-template-columns: auto auto 1fr auto; gap: 6px; align-items: center; border-block-end: 1px solid #36306a; padding-block: 4px; }
 .token { color: #a9a1f5; background: #3a3175; border-radius: 6px; padding-inline: 4px; font-family: ui-monospace, monospace; }
 .muted { color: #a9a5c9; } .dim { color: #6f6a99; font-size: 11px; }
+mark { background: #3a3175; color: #a9a1f5; border-radius: 4px; padding-inline: 2px; }
 .preview { white-space: pre-wrap; background: #14122c; border: 1px dashed #36306a; border-radius: 12px; padding: 8px; max-block-size: 160px; overflow: auto; }
 button { cursor: pointer; border-radius: 10px; border: 1px solid #36306a; background: #2a2550; padding: 6px 12px; }
 button.primary { background: #7c6cf0; border-color: #7c6cf0; } button:disabled { opacity: .45; cursor: not-allowed; }
@@ -291,6 +292,12 @@ const h = (tag: string, props: Record<string, any> = {}, ...kids: (Node | string
 
 function chip(label: string, onClick?: () => void) {
   ui.replaceChildren(h('div', { className: 'chip', textContent: label, onclick: onClick ?? null, role: 'status' }));
+}
+
+/** The original text with the items that will be hidden highlighted. Shown only inside Maskr's closed shadow root. */
+function highlighted(text: string, entities: Entity[]) {
+  const m = mask(text, entities);
+  return restoreParts(m.masked, m.vault).map((p) => (p.restored ? h('mark', { textContent: p.text }) : p.text));
 }
 
 /**
@@ -336,6 +343,8 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
       h('div', {}, ...items),
       h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
+      h('div', { className: 'muted', textContent: t('review.youWrote') }),
+      h('div', { className: 'preview original' }, ...highlighted(text, entities)),
       h('div', { className: 'muted', textContent: t('review.cloudSees') }),
       h('div', { className: 'preview', textContent: masked }),
       h('div', { className: 'row' },

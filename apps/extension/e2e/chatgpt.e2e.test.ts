@@ -154,7 +154,7 @@ describe('extension on a real ProseMirror composer', () => {
     await page.keyboard.press('End');
     await page.keyboard.type(' Also tell bob@example.com.');
     await page.keyboard.press('Enter');
-    await page.getByText('bob@example.com', { exact: true }).waitFor({ timeout: 20_000 });
+    await page.getByText('bob@example.com', { exact: true }).first().waitFor({ timeout: 20_000 });
     expect(await sent(page)).toEqual([]);
     await page.close();
   }, 60_000);
@@ -196,8 +196,9 @@ describe('extension on a real ProseMirror composer', () => {
     await page.getByPlaceholder('Text to mask').click();
     await page.keyboard.type('shifts');
     expect(await page.evaluate(() => (window as any).pmText())).toBe(before);
+    await expect.poll(() => page.locator('maskr-root .original').textContent()).toContain('Jordan Ellis');
     await shadowClick(page, 'Add item');
-    await page.getByText('shifts', { exact: true }).waitFor({ timeout: 3000 });
+    await page.getByText('shifts', { exact: true }).first().waitFor({ timeout: 3000 });
     await page.close();
   }, 60_000);
 });

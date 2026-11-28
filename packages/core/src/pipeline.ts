@@ -2,7 +2,7 @@ import { assertMasked, mask, restoreParts, type Part, type Vault } from './mask'
 import type { Detection } from './nano';
 import { dedupe, detectNames, detectPatterns, dropCovered } from './patterns';
 import { decideRoute, heuristicRisk, type RouteDecision } from './router';
-import type { Entity, InferenceSourceLabel, Policy, UserMode } from './types';
+import { ENTITY_TYPES, type Entity, type InferenceSourceLabel, type Policy, type UserMode } from './types';
 
 export type NanoStatus = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
@@ -29,9 +29,12 @@ export interface Analysis {
   detector: 'nano' | 'patterns';
 }
 
+// Nano can read a placeholder as a name ("PERSON_1"), which would wrap it twice: [[PERSON_1]].
+const PLACEHOLDER = new RegExp(`\\b(?:${ENTITY_TYPES.join('|')})_\\d+\\b`);
+
 export async function analyze(text: string, policy: Policy, engine: Engine): Promise<Analysis> {
   const patterns = detectPatterns(text, policy.custom_terms);
-  const allowed = (e: Entity) => policy.entity_types_enabled.includes(e.type) || e.source === 'custom';
+  const allowed = (e: Entity) => !PLACEHOLDER.test(e.value) && (policy.entity_types_enabled.includes(e.type) || e.source === 'custom');
   let nano: Detection | null = null;
   if ((await engine.nanoStatus().catch(() => 'unavailable')) === 'available') {
     nano = await engine.detect(text, policy).catch((err) => (console.warn('maskr: Nano detection failed', err), null));
