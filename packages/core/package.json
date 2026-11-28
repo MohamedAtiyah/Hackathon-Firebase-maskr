@@ -1,0 +1,15 @@
+{
+  "name": "@maskr/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts",
+    "./firebase": "./src/firebase.ts",
+    "./ai": "./src/ai.ts",
+    "./i18n/en.json": "./src/i18n/en.json"
+  },
+  "scripts": { "test": "vitest run" },
+  "peerDependencies": { "firebase": "^13.4.0" }
+}
