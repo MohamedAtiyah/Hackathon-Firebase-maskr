@@ -85,7 +85,7 @@ describe('extension on a real ProseMirror composer', () => {
   it('first paste on a fresh page is caught, and the raw text never reaches the editor state', async () => {
     const page = await openChat();
     await paste(page, HR);
-    await page.getByText(/maskr · \d+ items found/).waitFor({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
     expect(await page.evaluate(() => (window as any).pmText())).not.toContain('Jordan Ellis');
     await page.close();
   }, 60_000);
@@ -93,7 +93,7 @@ describe('extension on a real ProseMirror composer', () => {
   it('without Nano, the HR sentence (health detail) scores high and Send masked is disabled', async () => {
     const page = await openChat();
     await paste(page, HR);
-    await page.getByText(/maskr · \d+ items found/).click({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
     await expect.poll(() => page.getByRole('button', { name: 'Send masked', exact: true }).isDisabled()).toBe(true);
     expect(await sent(page)).toEqual([]);
     await page.close();
@@ -103,7 +103,7 @@ describe('extension on a real ProseMirror composer', () => {
     const page = await openChat();
     await page.evaluate(() => (window as any).setDraft('Earlier draft line.')); // ChatGPT restores drafts
     await paste(page, MEDIUM);
-    await page.getByText(/maskr · \d+ items found/).click({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
     await page.getByRole('dialog').waitFor();
     await page.waitForTimeout(500);
     await shadowClick(page, 'Send masked');
@@ -129,10 +129,40 @@ describe('extension on a real ProseMirror composer', () => {
     await page.close();
   }, 60_000);
 
+  it('a paste puts the masked text in the box by itself, and the site\'s own Enter sends only that', async () => {
+    const page = await openChat();
+    await paste(page, MEDIUM);
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
+    const box = await page.evaluate(() => (window as any).pmText() as string);
+    expect(box).toContain('[PERSON_1]');
+    for (const v of RAW) expect(box).not.toContain(v);
+    expect(await sent(page)).toEqual([]); // placed, not sent
+    await page.click('#prompt-textarea');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window as any).sent.length > 0, null, { timeout: 10_000 });
+    const out = await sent(page);
+    expect(out).toEqual([box]);
+    await expect.poll(() => lastLogs.some((l) => l.includes('send confirmed'))).toBe(true);
+    await page.close();
+  }, 60_000);
+
+  it('raw text typed after the masked paste is not sent by Enter', async () => {
+    const page = await openChat();
+    await paste(page, MEDIUM);
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
+    await page.click('#prompt-textarea');
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Also tell bob@example.com.');
+    await page.keyboard.press('Enter');
+    await page.getByText('bob@example.com', { exact: true }).waitFor({ timeout: 20_000 });
+    expect(await sent(page)).toEqual([]);
+    await page.close();
+  }, 60_000);
+
   it('chatgpt.com stale state: Send masked sends nothing, Enter stays blocked, and a real ⌘A ⌘V of the masked text unlocks a safe send', async () => {
     const page = await openChat('?stale=1');
     await paste(page, MEDIUM);
-    await page.getByText(/maskr · \d+ items found/).click({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
     await page.getByRole('dialog').waitFor();
     await page.waitForTimeout(500);
     await shadowClick(page, 'Send masked');
@@ -160,7 +190,7 @@ describe('extension on a real ProseMirror composer', () => {
   it('typing in the panel field goes to the panel, not the composer', async () => {
     const page = await openChat();
     await paste(page, HR);
-    await page.getByText(/maskr · \d+ items found/).click({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
     await page.getByRole('dialog').waitFor();
     const before = await page.evaluate(() => (window as any).pmText());
     await page.getByPlaceholder('Text to mask').click();

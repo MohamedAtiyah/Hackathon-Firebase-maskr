@@ -134,8 +134,10 @@ Only admins can write it (see rules).
   Chromium or `CHROME_PATH`. Gemini Nano isn't available there, so it runs in patterns-only mode.
 
 ### How the extension keeps raw text out of the site
-1. A paste into the prompt box is caught **before** it lands (window, capture phase) and reviewed from the clipboard
-   text; the raw text never enters the site's editor.
+1. A paste into the prompt box is caught **before** it lands (window, capture phase) and checked from the clipboard
+   text; the raw text never enters the site's editor. The **masked** version is put in the box and the review panel
+   opens, listing what was hidden. Nothing is sent until you press Send masked or the site's own send button.
+   Above the risk threshold nothing goes in the box: only "Keep on device" is offered.
 2. Masked text goes in through the editor's own paste handler (a synthetic paste with a `DataTransfer`), so the
    editor's state gets it, not just its DOM.
 3. Every send goes through `guardedSubmit`. The visible text can't prove what the site will send, so it first

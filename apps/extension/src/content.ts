@@ -22,8 +22,8 @@ let reviewing = false;
  */
 let suspect = false;
 let lastMasked = '';
-/** Opens the panel for a held paste whose chip is showing. */
-let pendingOpen: (() => void) | null = null;
+/** Set while the box holds Maskr's masked paste: the site's own Enter / send button runs this checked send. */
+let pendingSend: (() => void) | null = null;
 
 // Logs counts and types only, never prompt text or values.
 const log = (...a: unknown[]) => console.info('[maskr]', ...a);
@@ -154,7 +154,7 @@ async function intercept(e: Event, el: HTMLElement) {
   e.stopImmediatePropagation();
   if (reviewing) {
     log(`send blocked (${e.type}): review in progress`);
-    return pendingOpen?.();
+    return pendingSend?.();
   }
   log(`submit intercepted (${e.type})`);
   await review(el);
@@ -166,6 +166,8 @@ async function review(el: HTMLElement) {
   chip(t('composer.analyzing'));
   const text = readText(el);
   const analysis = await analyze(text);
+  // Placeholders Maskr already put there aren't new private items.
+  analysis.entities = analysis.entities.filter((e) => !TOKEN_ONLY.test(e.value));
   if (!analysis.entities.length && decideRoute(analysis.risk, policy.risk_threshold).route === 'cloud') {
     const result = SITE.send ? await guardedSubmit(editorFor(el), text, [], policy.custom_terms, settle) : 'mismatch';
     log(`clean prompt: ${result}`);
@@ -174,9 +176,11 @@ async function review(el: HTMLElement) {
   openPanel(el, text, analysis, 'box');
 }
 
+const TOKEN_ONLY = /^\[[A-Z]+_\d+\]$/;
+
 function done() {
   reviewing = false;
-  pendingOpen = null;
+  pendingSend = null;
   ui.replaceChildren();
 }
 
@@ -225,7 +229,7 @@ window.addEventListener('paste', (e) => {
   }
   e.preventDefault();
   e.stopImmediatePropagation();
-  log('paste held for review');
+  log('paste held: masking before it reaches the box');
   reviewPaste(el, text);
 }, true);
 
@@ -239,9 +243,18 @@ async function reviewPaste(el: HTMLElement, text: string) {
     el.focus();
     return insertAtSelection(el, text);
   }
-  // Chip only opens the panel, never sends.
-  pendingOpen = () => { pendingOpen = null; openPanel(el, text, a, 'paste'); };
-  chip(t('review.items', { n: a.entities.length }), pendingOpen);
+  const draft = readText(el);
+  // Too risky for the cloud even when masked: put nothing in the box.
+  if (decideRoute(a.risk, policy.risk_threshold).route === 'device') return openPanel(el, text, a, { draft });
+  const res = mask(text, a.entities, vault);
+  vault = res.vault;
+  el.focus();
+  insertAtSelection(el, res.masked);
+  await settle();
+  const shown = readText(el);
+  const inserted = norm(shown).includes(norm(res.masked));
+  log(inserted ? 'masked paste placed in the box' : 'could not place the masked paste in the box');
+  openPanel(el, text, a, inserted ? { draft, shown, masked: res.masked } : { draft });
 }
 
 // ---------- UI (shadow DOM, design tokens) ----------
@@ -281,12 +294,15 @@ function chip(label: string, onClick?: () => void) {
 }
 
 /**
- * `paste`: `text` is a held paste, not yet in the box; Send masked inserts the masked version, then sends the box.
- * `box`: `text` is the whole box; Send masked replaces it.
+ * `'box'`: `text` is the whole box; Send masked replaces it.
+ * Otherwise `text` is a held paste and `draft` is what the box held before it. `shown`/`masked` are set when the masked
+ * paste is already in the box.
  */
-function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'paste' | 'box') {
+function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box' | { draft: string; shown?: string; masked?: string }) {
   reviewing = true;
-  pendingOpen = null;
+  pendingSend = null;
+  let sending = false;
+  const inBox = from !== 'box' && from.shown !== undefined;
   let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
   // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
   const openedAt = performance.now();
@@ -316,6 +332,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
         h('button', { textContent: '×', ariaLabel: 'Close', onclick: done }),
       ),
       analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
+      inBox ? h('div', { textContent: t('review.inserted', { site: SITE.label }) }) : null,
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
       h('div', {}, ...items),
       h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
@@ -324,14 +341,15 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
       h('div', { className: 'row' },
         h('span', { className: 'spacer' }),
         h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: deliberate(keepLocal) }),
-        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendMasked) }),
+        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
       ),
       answer ?? null,
     ));
   };
 
   async function sendMasked() {
-    if (mode === 'box' && readText(el) !== text) {
+    const expected = from === 'box' ? text : from.shown;
+    if (expected !== undefined && readText(el) !== expected) {
       // The box changed after the check (typing, draft restore): check again rather than mask stale text.
       return review(el);
     }
@@ -343,9 +361,11 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
       return render(h('div', { className: 'warn', textContent: `${left.length} more item(s) found. Review them, then send again.` }));
     }
     vault = res.vault;
-    // Paste mode: the box keeps what was already there (a restored draft) and gets the masked paste after it.
-    const existing = mode === 'paste' ? readText(el) : '';
-    const target = existing ? `${existing}\n${res.masked}` : res.masked;
+    // A held paste keeps the draft already in the box. If the items are unchanged, the box is already right.
+    const target =
+      from === 'box' ? res.masked
+      : from.shown !== undefined && res.masked === from.masked ? from.shown
+      : [from.draft, res.masked].filter(Boolean).join('\n');
     if (leaks(target, entities, policy.custom_terms).length) {
       log('box has other unmasked content, reviewing the whole box');
       return review(el);
@@ -356,6 +376,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
     if (result === 'sent') {
       send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
       reviewing = false;
+      pendingSend = null;
       chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
       confirmSent(before, entities);
       return;
@@ -366,6 +387,13 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
     navigator.clipboard.writeText(target).catch((e) => log('clipboard write failed', e));
     render(showUnsafe(false));
   }
+
+  const sendOnce = async () => {
+    if (sending) return;
+    sending = true;
+    await sendMasked().finally(() => (sending = false));
+  };
+  if (inBox && decision.route === 'cloud') pendingSend = sendOnce;
 
   async function keepLocal() {
     render(h('div', { className: 'muted', textContent: '…' }));

@@ -19,6 +19,7 @@
   "route.line.device": "{level} → kept on device → answered by Gemini Nano",
   "error.nanoUnavailable": "This prompt is too risky for the cloud and Gemini Nano isn't available on this device, so it wasn't sent anywhere.",
   "review.title": "Review before sending",
+  "review.inserted": "Private details are already hidden in the message box. Nothing is sent yet: press Send masked, or {site}'s own send button.",
   "review.items": "maskr · {n} items found",
   "review.cloudSees": "The cloud will see",
   "review.keep": "Keep on device",
