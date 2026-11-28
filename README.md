@@ -128,16 +128,16 @@ Only admins can write it (see rules).
   Chrome is running.
 - `npm -w @maskr/extension run test:e2e`: loads the **real built extension** in Chrome for Testing (branded Chrome
   ignores `--load-extension`) on a page served as `https://chatgpt.com/` with a **real ProseMirror editor** whose Send
-  button transmits ProseMirror's state. Checks: a paste never reaches the editor raw, raw Enter/Send are blocked,
+  button transmits ProseMirror's state. Checks: raw Enter/Send are blocked,
   Send masked transmits only tokens, the reply is restored, panel typing stays in the panel, and in a `?stale=1` mode that mimics chatgpt.com (the site's copy of the prompt
   only follows real keystrokes/pastes) Send masked sends nothing, Enter stays blocked, and a real ⌘A ⌘V unlocks. Uses a cached Playwright
   Chromium or `CHROME_PATH`. Gemini Nano isn't available there, so it runs in patterns-only mode.
 
 ### How the extension keeps raw text out of the site
-1. A paste into the prompt box is caught **before** it lands (window, capture phase) and checked from the clipboard
-   text; the raw text never enters the site's editor. The **masked** version is put in the box and the review panel
-   opens, listing what was hidden. Nothing is sent until you press Send masked or the site's own send button.
-   Above the risk threshold nothing goes in the box: only "Keep on device" is offered.
+1. You type or paste as usual; your text stays in the box as written. A paste opens the review panel at once; typed text
+   is checked when you press Enter or Send. While the panel is open the site's send is blocked, and only **Send masked**
+   replaces the box with placeholders and sends. Trade-off: until then the raw text is in the site's own editor, so the
+   site's page can read it (or keep it as a draft) even though it is never submitted.
 2. Masked text goes in through the editor's own paste handler (a synthetic paste with a `DataTransfer`), so the
    editor's state gets it, not just its DOM.
 3. Every send goes through `guardedSubmit`. The visible text can't prove what the site will send, so it first
@@ -171,7 +171,7 @@ The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); eve
 - The extension was tested end to end against a real ProseMirror editor, but chatgpt.com itself leaked in an earlier
   build (fixed by the paste-hold design above; needs re-confirming on the live site). The after-send check is the
   backstop that reports a leak if the live site behaves differently.
-- Text typed (not pasted) is in the site's editor before Maskr sees it; it is never *sent* raw, but the page can read it.
+- Typed and pasted text is in the site's editor before you press Send masked; it is never *sent* raw, but the page can read it.
 - Patterns-only risk is a heuristic: the HR demo scores 80 without Nano (health detail), so it stays on device.
 - No Cloud Function: policy publishing is the Firestore override described above.
 

@@ -22,8 +22,6 @@ let reviewing = false;
  */
 let suspect = false;
 let lastMasked = '';
-/** Set while the box holds Maskr's masked paste: the site's own Enter / send button runs this checked send. */
-let pendingSend: (() => void) | null = null;
 
 // Logs counts and types only, never prompt text or values.
 const log = (...a: unknown[]) => console.info('[maskr]', ...a);
@@ -153,8 +151,7 @@ async function intercept(e: Event, el: HTMLElement) {
   e.preventDefault();
   e.stopImmediatePropagation();
   if (reviewing) {
-    log(`send blocked (${e.type}): review in progress`);
-    return pendingSend?.();
+    return log(`send blocked (${e.type}): review in progress`);
   }
   log(`submit intercepted (${e.type})`);
   await review(el);
@@ -173,14 +170,13 @@ async function review(el: HTMLElement) {
     log(`clean prompt: ${result}`);
     if (result === 'sent') return done();
   }
-  openPanel(el, text, analysis, 'box');
+  openPanel(el, text, analysis);
 }
 
 const TOKEN_ONLY = /^\[[A-Z]+_\d+\]$/;
 
 function done() {
   reviewing = false;
-  pendingSend = null;
   ui.replaceChildren();
 }
 
@@ -207,7 +203,8 @@ for (const type of ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'pas
   window.addEventListener(type, (e) => { if (e.composedPath().includes(root)) e.stopPropagation(); }, true);
 }
 
-// Window + capture: runs before the editor's own paste handler, so a pasted prompt never lands in the page raw.
+// A paste lands in the box as written; Maskr then checks the box and opens the panel. Only "Send masked" changes it.
+// Window + capture so the first paste on a fresh page is seen before the site's own handlers.
 window.addEventListener('paste', (e) => {
   if (bypass || !enabled) return;
   const el = inputFrom(e.target) ?? inputFrom(document.activeElement);
@@ -219,42 +216,25 @@ window.addEventListener('paste', (e) => {
   const text = e.clipboardData?.getData('text/plain') ?? '';
   if (!text.trim()) return;
   if (lastMasked && norm(text) === norm(lastMasked)) {
-    // The user is pasting Maskr's masked text themselves: let the site take it natively, then lift the lock.
-    log('masked paste allowed through');
+    // The user is pasting Maskr's masked text themselves (a real paste the site always takes): lift the lock.
     setTimeout(() => {
       if (norm(readText(el)) === norm(lastMasked)) { suspect = false; log('box holds the masked text from a real paste: sends unlocked'); done(); }
       else log('box has more than the masked text: select all before pasting');
     }, 400);
     return;
   }
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  log('paste held: masking before it reaches the box');
-  reviewPaste(el, text);
+  log('paste detected');
+  reviewing = true; // block sends from this moment, before the check finishes
+  chip(t('composer.analyzing'));
+  setTimeout(() => reviewPaste(el), 300); // after the site has inserted it
 }, true);
 
-async function reviewPaste(el: HTMLElement, text: string) {
-  reviewing = true;
-  chip(t('composer.analyzing'));
+async function reviewPaste(el: HTMLElement) {
+  const text = readText(el);
   const a = await analyze(text);
-  if (!a.entities.length && decideRoute(a.risk, policy.risk_threshold).route === 'cloud') {
-    log('paste is clean, inserting it');
-    done();
-    el.focus();
-    return insertAtSelection(el, text);
-  }
-  const draft = readText(el);
-  // Too risky for the cloud even when masked: put nothing in the box.
-  if (decideRoute(a.risk, policy.risk_threshold).route === 'device') return openPanel(el, text, a, { draft });
-  const res = mask(text, a.entities, vault);
-  vault = res.vault;
-  el.focus();
-  insertAtSelection(el, res.masked);
-  await settle();
-  const shown = readText(el);
-  const inserted = norm(shown).includes(norm(res.masked));
-  log(inserted ? 'masked paste placed in the box' : 'could not place the masked paste in the box');
-  openPanel(el, text, a, inserted ? { draft, shown, masked: res.masked } : { draft });
+  a.entities = a.entities.filter((e) => !TOKEN_ONLY.test(e.value));
+  if (!a.entities.length && decideRoute(a.risk, policy.risk_threshold).route === 'cloud') return done();
+  openPanel(el, text, a);
 }
 
 // ---------- UI (shadow DOM, design tokens) ----------
@@ -300,16 +280,10 @@ function highlighted(text: string, entities: Entity[]) {
   return restoreParts(m.masked, m.vault).map((p) => (p.restored ? h('mark', { textContent: p.text }) : p.text));
 }
 
-/**
- * `'box'`: `text` is the whole box; Send masked replaces it.
- * Otherwise `text` is a held paste and `draft` is what the box held before it. `shown`/`masked` are set when the masked
- * paste is already in the box.
- */
-function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box' | { draft: string; shown?: string; masked?: string }) {
+/** `text` is the whole box as written. Nothing in it changes until "Send masked". */
+function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
   reviewing = true;
-  pendingSend = null;
   let sending = false;
-  const inBox = from !== 'box' && from.shown !== undefined;
   let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
   // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
   const openedAt = performance.now();
@@ -339,7 +313,6 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box
         h('button', { textContent: '×', ariaLabel: 'Close', onclick: done }),
       ),
       analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
-      inBox ? h('div', { textContent: t('review.inserted', { site: SITE.label }) }) : null,
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
       h('div', {}, ...items),
       h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
@@ -357,8 +330,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box
   };
 
   async function sendMasked() {
-    const expected = from === 'box' ? text : from.shown;
-    if (expected !== undefined && readText(el) !== expected) {
+    if (readText(el) !== text) {
       // The box changed after the check (typing, draft restore): check again rather than mask stale text.
       return review(el);
     }
@@ -370,30 +342,20 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box
       return render(h('div', { className: 'warn', textContent: `${left.length} more item(s) found. Review them, then send again.` }));
     }
     vault = res.vault;
-    // A held paste keeps the draft already in the box. If the items are unchanged, the box is already right.
-    const target =
-      from === 'box' ? res.masked
-      : from.shown !== undefined && res.masked === from.masked ? from.shown
-      : [from.draft, res.masked].filter(Boolean).join('\n');
-    if (leaks(target, entities, policy.custom_terms).length) {
-      log('box has other unmasked content, reviewing the whole box');
-      return review(el);
-    }
     const before = userBubbles().length;
-    const result = SITE.send ? await guardedSubmit(editorFor(el), target, entities, policy.custom_terms, settle) : 'mismatch';
+    const result = SITE.send ? await guardedSubmit(editorFor(el), res.masked, entities, policy.custom_terms, settle) : 'mismatch';
     log(`send masked: ${result}`);
     if (result === 'sent') {
       send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
       reviewing = false;
-      pendingSend = null;
       chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
       confirmSent(before, entities);
       return;
     }
     // The site didn't take Maskr's edit, or Gmail (never auto-send). Nothing was sent. Hand over by a real paste.
-    lastMasked = target;
+    lastMasked = res.masked;
     suspect = true;
-    navigator.clipboard.writeText(target).catch((e) => log('clipboard write failed', e));
+    navigator.clipboard.writeText(res.masked).catch((e) => log('clipboard write failed', e));
     render(showUnsafe(false));
   }
 
@@ -402,7 +364,6 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, from: 'box
     sending = true;
     await sendMasked().finally(() => (sending = false));
   };
-  if (inBox && decision.route === 'cloud') pendingSend = sendOnce;
 
   async function keepLocal() {
     render(h('div', { className: 'muted', textContent: '…' }));
