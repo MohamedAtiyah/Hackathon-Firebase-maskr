@@ -5,7 +5,11 @@
   "license": "Apache-2.0",
   "scripts": {
     "build": "tsc -p . && vite build && vite build -c vite.content.config.ts",
-    "dev": "vite build --watch"
+    "dev": "vite build --watch",
+    "test": "vitest run"
   },
-  "dependencies": { "@maskr/core": "*", "firebase": "^13.4.0" }
+  "dependencies": {
+    "@maskr/core": "*",
+    "firebase": "^13.4.0"
+  }
 }

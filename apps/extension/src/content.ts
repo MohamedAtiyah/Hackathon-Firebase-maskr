@@ -1,17 +1,21 @@
 import {
-  assertMasked, decideRoute, DEFAULT_POLICY, detectPatterns, ENTITY_TYPES, heuristicRisk, mask, riskLevel, statsDelta, t, TOKEN_RE,
+  decideRoute, dedupe, DEFAULT_POLICY, detectNames, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
 import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
 import { SITES } from './sites';
+import { guardedSubmit, type Editor } from './submit';
 
 const HOST = location.hostname.replace(/^www\./, '');
 const SITE = SITES[HOST];
 /** token -> real value for this tab. Memory only: gone when the tab closes. */
 let vault: Vault = {};
 let policy: Policy = DEFAULT_POLICY;
+/** True only while Maskr itself clicks Send, synchronously inside submit(). */
 let bypass = false;
 let enabled = false;
+/** While Maskr is checking or the review panel is open, every native send is blocked. */
+let reviewing = false;
 
 // Logs counts and types only, never prompt text or values.
 const log = (...a: unknown[]) => console.info('[maskr]', ...a);
@@ -36,34 +40,42 @@ chrome.storage.onChanged.addListener(refresh);
 
 // ---------- prompt box ----------
 const inputFrom = (node: EventTarget | null) => (node instanceof Element ? (node.closest(SITE.input) as HTMLElement | null) : null);
-const findInput = () => inputFrom(document.activeElement) ?? (document.querySelector(SITE.input) as HTMLElement | null);
+const visible = (el: Element) => el.getClientRects().length > 0;
+const findInput = () =>
+  inputFrom(document.activeElement) ?? ([...document.querySelectorAll<HTMLElement>(SITE.input)].find(visible) ?? null);
 const readText = (el: HTMLElement) => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).trim();
 
-function writeText(el: HTMLElement, text: string): boolean {
-  el.focus();
-  if (el instanceof HTMLTextAreaElement) {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, text);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  } else {
-    const sel = getSelection()!;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    sel.removeAllRanges();
-    sel.addRange(range);
-    document.execCommand('insertText', false, text);
-  }
-  return readText(el).replace(/\s+/g, ' ') === text.trim().replace(/\s+/g, ' ');
+function editorFor(el: HTMLElement): Editor {
+  return {
+    read: () => readText(el),
+    write(text) {
+      el.focus();
+      if (el instanceof HTMLTextAreaElement) {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, text);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      document.execCommand('insertText', false, text);
+    },
+    submit() {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>(SITE.send!)].find(visible);
+      bypass = true;
+      try {
+        if (btn) btn.click();
+        else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+      } finally {
+        bypass = false;
+      }
+    },
+  };
 }
 
-function submit(el: HTMLElement): boolean {
-  if (!SITE.send) return false;
-  bypass = true;
-  setTimeout(() => (bypass = false), 800);
-  const btn = document.querySelector<HTMLButtonElement>(SITE.send);
-  if (btn) { btn.click(); return true; }
-  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-  return true;
-}
+// ProseMirror reads DOM changes back into its state asynchronously; give it two frames plus a beat.
+const settle = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 150))));
 
 async function analyze(text: string): Promise<Analysis> {
   const res = await send<Analysis | { error: string }>({ kind: 'analyze', text }).catch((e) => ({ error: String(e) }));
@@ -73,7 +85,7 @@ async function analyze(text: string): Promise<Analysis> {
   }
   // Extension pages unreachable: still mask with patterns, never send raw.
   log('analyze fell back to local patterns:', res.error);
-  const entities = detectPatterns(text, policy.custom_terms);
+  const entities = dedupe([...detectPatterns(text, policy.custom_terms), ...detectNames(text)]);
   return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
 }
 
@@ -81,17 +93,31 @@ async function intercept(e: Event, el: HTMLElement) {
   if (bypass || !enabled) return;
   const text = readText(el);
   if (!text) return;
-  log(`submit intercepted (${e.type})`);
+  // Block first, decide later: nothing typed into the box leaves without passing the guard.
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (reviewing) return log(`send blocked (${e.type}): review in progress`);
+  log(`submit intercepted (${e.type})`);
+  await review(el);
+}
+
+/** Checks the editor's current text and opens the panel, or sends it as-is when it is provably clean. */
+async function review(el: HTMLElement) {
+  reviewing = true;
   chip(t('composer.analyzing'));
+  const text = readText(el);
   const analysis = await analyze(text);
   if (!analysis.entities.length && decideRoute(analysis.risk, policy.risk_threshold).route === 'cloud') {
-    hideChip();
-    submit(el);
-    return;
+    const result = SITE.send ? await guardedSubmit(editorFor(el), text, [], policy.custom_terms, settle) : 'mismatch';
+    log(`clean prompt: ${result}`);
+    if (result === 'sent') return done();
   }
   openPanel(el, text, analysis);
+}
+
+function done() {
+  reviewing = false;
+  ui.replaceChildren();
 }
 
 document.addEventListener('keydown', (e) => {
@@ -106,16 +132,23 @@ document.addEventListener('click', (e) => {
   if (el) intercept(e, el);
 }, true);
 
+// Belt and braces: a form submit that skipped the click/Enter paths.
+document.addEventListener('submit', (e) => {
+  const el = e.target instanceof HTMLFormElement ? (e.target.querySelector(SITE.input) as HTMLElement | null) : null;
+  if (el) intercept(e, el);
+}, true);
+
 document.addEventListener('paste', (e) => {
   const el = inputFrom(e.target);
   if (!el || !enabled) return;
   log('paste detected');
   chip(t('composer.analyzing'));
   setTimeout(async () => {
-    const text = readText(el);
-    const a = await analyze(text);
-    if (a.entities.length) chip(t('review.items', { n: a.entities.length }), () => openPanel(el, text, a));
-    else hideChip();
+    const a = await analyze(readText(el));
+    if (reviewing) return; // a send started meanwhile and owns the UI
+    // Chip only opens the panel, never sends. The panel re-reads the box, since it may have changed since the paste.
+    if (a.entities.length) chip(t('review.items', { n: a.entities.length }), () => { reviewing = true; review(el); });
+    else ui.replaceChildren();
   }, 50);
 }, true);
 
@@ -125,9 +158,10 @@ const shadow = root.attachShadow({ mode: 'closed' });
 shadow.innerHTML = `<style>
 :host { all: initial; }
 * { box-sizing: border-box; font: 13px/1.45 Inter, system-ui, sans-serif; color: #f4f2ff; }
-.chip, .panel { position: fixed; inset-inline-end: 20px; inset-block-end: 96px; z-index: 2147483647; background: #1f1b3d; border: 1px solid #36306a; border-radius: 16px; box-shadow: 0 8px 32px rgb(0 0 0 / .4); }
-.chip { padding: 6px 12px; border-radius: 999px; cursor: pointer; color: #a9a1f5; }
-.panel { inline-size: 380px; max-block-size: 70vh; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.chip, .panel { position: fixed; inset-inline-end: 20px; z-index: 2147483647; background: #1f1b3d; border: 1px solid #36306a; border-radius: 16px; box-shadow: 0 8px 32px rgb(0 0 0 / .4); }
+.chip { inset-block-end: 96px; padding: 6px 12px; border-radius: 999px; cursor: pointer; color: #a9a1f5; }
+/* Top-anchored so no panel button lands where the chip was clicked. */
+.panel { inset-block-start: 72px; inline-size: 380px; max-block-size: 75vh; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .spacer { flex: 1; }
 .badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid; }
 .device { color: #5cc8b8; } .cloud { color: #e8907a; } .warn { color: #f2c26b; border: 1px solid #f2c26b; border-radius: 10px; padding: 8px; }
@@ -152,10 +186,13 @@ const h = (tag: string, props: Record<string, any> = {}, ...kids: (Node | string
 function chip(label: string, onClick?: () => void) {
   ui.replaceChildren(h('div', { className: 'chip', textContent: label, onclick: onClick ?? null, role: 'status' }));
 }
-const hideChip = () => ui.replaceChildren();
 
 function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
+  reviewing = true;
   let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
+  // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
+  const openedAt = performance.now();
+  const deliberate = (fn: () => void) => () => { if (performance.now() - openedAt > 400) fn(); };
   const decision = decideRoute(analysis.risk, policy.risk_threshold);
   const level = riskLevel(analysis.risk, policy.risk_threshold);
 
@@ -178,7 +215,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
         h('b', { textContent: t('review.items', { n: entities.filter((e) => e.enabled).length }) }),
         h('span', { className: `badge ${level === 'high' ? 'cloud' : level === 'medium' ? 'warn' : 'device'}`, textContent: `${t(`risk.${level}`)} · ${analysis.risk}` }),
         h('span', { className: 'spacer' }),
-        h('button', { textContent: '×', ariaLabel: 'Close', onclick: hideChip }),
+        h('button', { textContent: '×', ariaLabel: 'Close', onclick: done }),
       ),
       analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
@@ -188,25 +225,37 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
       h('div', { className: 'preview', textContent: masked }),
       h('div', { className: 'row' },
         h('span', { className: 'spacer' }),
-        h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: keepLocal }),
-        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: sendMasked }),
+        h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: deliberate(keepLocal) }),
+        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendMasked) }),
       ),
       answer ?? null,
     ));
   };
 
-  function sendMasked() {
+  async function sendMasked() {
+    if (readText(el) !== text) {
+      // The box changed after the check (typing, draft restore): check again rather than mask stale text.
+      return review(el);
+    }
     const res = mask(text, entities, vault);
-    assertMasked(res.masked, entities);
+    const left = leaks(res.masked, entities, policy.custom_terms);
+    if (left.length) {
+      // Something the review didn't list would leave: add it as an item and let the user decide.
+      entities = dedupe([...entities, ...left.map((e) => ({ ...e, enabled: true }))]);
+      return render(h('div', { className: 'warn', textContent: `${left.length} more item(s) found. Review them, then send again.` }));
+    }
     vault = res.vault;
-    send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
-    if (writeText(el, res.masked) && submit(el)) {
+    const result = SITE.send ? await guardedSubmit(editorFor(el), res.masked, entities, policy.custom_terms, settle) : 'mismatch';
+    log(`send masked: ${result}`);
+    if (result === 'sent') {
+      send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
+      reviewing = false;
       chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
       return;
     }
-    // Selector broke, or Gmail (never auto-send): hand the masked text over by clipboard instead.
+    // The box wouldn't take the masked text, or Gmail (never auto-send): nothing was sent. Hand it over by clipboard.
     navigator.clipboard.writeText(res.masked).catch(() => {});
-    render(h('div', { className: 'warn', textContent: 'Masked text copied to the clipboard. Paste it into the box and send.' }));
+    render(h('div', { className: 'warn', textContent: 'Nothing was sent. The masked text is on your clipboard: replace the text in the box with it, then send.' }));
   }
 
   async function keepLocal() {

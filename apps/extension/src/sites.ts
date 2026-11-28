@@ -10,7 +10,8 @@ export interface SiteConfig {
 export const SITES: Record<string, SiteConfig> = {
   'chatgpt.com': {
     label: 'ChatGPT',
-    input: '#prompt-textarea, div[contenteditable="true"].ProseMirror, textarea',
+    // Only the visible ProseMirror editor; ChatGPT also has a hidden <textarea> that must never be targeted.
+    input: 'div.ProseMirror[contenteditable="true"], #prompt-textarea[contenteditable="true"]',
     send: 'button[data-testid="send-button"], #composer-submit-button',
     reply: '[data-message-author-role="assistant"]',
   },

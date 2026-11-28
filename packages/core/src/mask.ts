@@ -1,4 +1,5 @@
-import type { Entity, EntityType } from './types';
+import { detectNames, detectPatterns } from './patterns';
+import type { CustomTerm, Entity, EntityType } from './types';
 
 /** token ("[PERSON_1]") -> real value. Lives in memory on the device only. */
 export type Vault = Record<string, string>;
@@ -66,4 +67,16 @@ export function assertMasked(masked: string, entities: Entity[]): void {
       throw new Error(`maskr: refusing to send, a ${e.type} value is still in the text`);
     }
   }
+}
+
+/**
+ * Everything in `text` that would leave the device if it were sent now: enabled review items, plus anything the
+ * patterns or name check still find. Items the user unticked in review are allowed. Empty = safe to send.
+ */
+export function leaks(text: string, entities: Entity[], terms: CustomTerm[] = []): Entity[] {
+  const allowed = new Set(entities.filter((e) => !e.enabled).map((e) => e.value));
+  return [
+    ...entities.filter((e) => e.enabled && e.value && text.includes(e.value)),
+    ...[...detectPatterns(text, terms), ...detectNames(text)].filter((e) => !allowed.has(e.value)),
+  ];
 }

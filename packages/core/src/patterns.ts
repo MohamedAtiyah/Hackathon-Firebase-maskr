@@ -79,3 +79,26 @@ export function dedupe(entities: Entity[]): Entity[] {
   const seen = new Set<string>();
   return entities.filter((e) => !seen.has(e.value) && seen.add(e.value));
 }
+
+// Words that start capitalised pairs but aren't part of a name ("Dear Jordan Ellis", "In March").
+const NOT_NAME = new Set(
+  ('The This That These Those Dear Hi Hello Hey Draft Summarize Summarise Write Please Thanks Thank Project Team ' +
+    'Mr Mrs Ms Miss Dr Prof Sir Madam And But Or If When Then His Her Their Our My Your In On At For From To With By Of ' +
+    'About After Before Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June ' +
+    'July August September October November December').split(' '),
+);
+
+/**
+ * Capitalised word pairs ("Priya Shah") as PERSON candidates, a safety net for names Nano misses.
+ * shortcut: also catches places like "Santa Rosa" as PERSON; the review step lets the user untick them.
+ */
+export function detectNames(text: string): Entity[] {
+  const out: Entity[] = [];
+  for (const m of text.matchAll(/\b[A-Z][a-z]+(?:[ -][A-Z][a-z]+)+\b/g)) {
+    const words = m[0].split(/(?=[ -])/);
+    while (words.length && NOT_NAME.has(words[0].trim().replace(/^-/, ''))) words.shift();
+    const value = words.join('').trim().replace(/^-/, '');
+    if (value.includes(' ') || value.includes('-')) out.push({ type: 'PERSON', value, source: 'pattern', enabled: true });
+  }
+  return dedupe(out);
+}

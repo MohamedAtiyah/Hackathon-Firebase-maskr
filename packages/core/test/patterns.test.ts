@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectPatterns, ibanValid, luhn } from '../src';
+import { detectNames, detectPatterns, ibanValid, luhn } from '../src';
 
 const found = (text: string) => detectPatterns(text).map((e) => [e.type, e.value]);
 
@@ -36,4 +36,12 @@ describe('patterns', () => {
       ['CODENAME', 'project falcon', 'custom'], ['CODENAME', 'Project Falcon', 'custom'],
     ]);
   });
+});
+
+describe('detectNames', () => {
+  const names = (s: string) => detectNames(s).map((e) => e.value);
+  it('catches the second name Nano missed', () =>
+    expect(names('Draft a formal warning for Jordan Ellis (ID EMP-48213). His manager Priya Shah wants it fair.')).toEqual(['Jordan Ellis', 'Priya Shah']));
+  it('strips greetings and titles', () => expect(names('Dear Jordan Ellis, Dr Ana Torres called.')).toEqual(['Jordan Ellis', 'Ana Torres']));
+  it('ignores sentence starts and months', () => expect(names('He missed shifts. In March the Team met.')).toEqual([]));
 });

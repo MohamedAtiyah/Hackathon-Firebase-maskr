@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertMasked, mask, restore, type Entity } from '../src';
+import { assertMasked, leaks, mask, restore, type Entity } from '../src';
 
 const ent = (type: Entity['type'], value: string): Entity => ({ type, value, source: 'nano', enabled: true });
 
@@ -36,5 +36,22 @@ describe('mask / restore', () => {
   it('assertMasked throws if a value survived', () => {
     expect(() => assertMasked('hi Jordan', [ent('PERSON', 'Jordan')])).toThrow();
     expect(() => assertMasked('hi [PERSON_1]', [ent('PERSON', 'Jordan')])).not.toThrow();
+  });
+});
+
+describe('leaks', () => {
+  const HR = 'Draft a warning for Jordan Ellis (ID EMP-48213, salary $72,400). His manager Priya Shah agrees.';
+  it('finds raw values, including names no review item covered', () => {
+    expect(leaks(HR, []).map((e) => e.value)).toEqual(['EMP-48213', '$72,400', 'Jordan Ellis', 'Priya Shah']);
+  });
+  it('a fully masked text is clean, even when the prompt was pasted twice (ChatGPT draft restore)', () => {
+    const items = [ent('PERSON', 'Jordan Ellis'), ent('PERSON', 'Priya Shah'), ent('ID', 'EMP-48213'), ent('MONEY', '$72,400')];
+    const { masked, vault } = mask(`${HR}\n${HR}`, items);
+    expect(masked.match(/\[PERSON_1\]/g)).toHaveLength(2);
+    expect(Object.keys(vault)).toHaveLength(4);
+    expect(leaks(masked, items)).toEqual([]);
+  });
+  it('items the user unticked are allowed through', () => {
+    expect(leaks('salary $72,400', [{ ...ent('MONEY', '$72,400'), enabled: false }])).toEqual([]);
   });
 });
