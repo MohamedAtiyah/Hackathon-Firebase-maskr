@@ -37,13 +37,50 @@ flowchart LR
 | Answer, risk above threshold | On-device only (forced) | Re-identifiable even when masked |
 | Restore tokens | Plain local code, no model | Deterministic |
 
+## Repo layout
+
+```
+packages/core      detection patterns, Nano prompt + JSON validation, router, vault, mask/restore, i18n (Vitest tests)
+apps/web           React website: landing, workspace, team policy admin
+apps/extension     Chrome MV3 extension: popup, offscreen document (Firebase + Nano), content script
+docs/              demo script
+```
+
+## Workflow (extension)
+
+```mermaid
+sequenceDiagram
+  participant CS as Content script (chatgpt.com)
+  participant SW as Service worker
+  participant OD as Offscreen document (Firebase AI Logic)
+  participant Site as AI site / cloud
+  CS->>SW: analyze(raw text)
+  SW->>OD: analyze (creates offscreen doc if needed)
+  OD->>OD: patterns + Gemini Nano ONLY_ON_DEVICE
+  OD-->>CS: items + risk
+  CS->>CS: review panel (toggle / add items)
+  alt Send masked
+    CS->>Site: masked text typed into the box and submitted
+    Site-->>CS: reply with [PERSON_1]…
+    CS->>CS: MutationObserver restores tokens in place (teal)
+  else Keep on device
+    CS->>OD: answerLocal (Nano ONLY_ON_DEVICE)
+    OD-->>CS: answer shown in the panel
+  end
+```
+
+The Prompt API isn't available in workers, so Firebase and Nano run in an **offscreen document**, not the service worker
+or the content script. Per-site selectors live in [`apps/extension/src/sites.ts`](apps/extension/src/sites.ts); if one
+breaks, Maskr shows the panel and copies the masked text to the clipboard instead of sending anything raw.
+
 ## Where Firebase is called
 
-- **Firebase AI Logic**: [`packages/core/src/ai.ts`](packages/core/src/ai.ts) (`getAI`, `getGenerativeModel`, `InferenceMode.ONLY_ON_DEVICE` / `PREFER_IN_CLOUD`, `responseConstraint`, `initializeDeviceModel`). Used by [`apps/web/src/fb.ts`](apps/web/src/fb.ts).
+- **Firebase AI Logic**: [`packages/core/src/ai.ts`](packages/core/src/ai.ts) (`getAI`, `getGenerativeModel`, `InferenceMode.ONLY_ON_DEVICE` / `PREFER_IN_CLOUD`, `responseConstraint`, `initializeDeviceModel`). Used by [`apps/web/src/fb.ts`](apps/web/src/fb.ts) and [`apps/extension/src/offscreen.ts`](apps/extension/src/offscreen.ts).
 - **App Check**: [`packages/core/src/firebase.ts`](packages/core/src/firebase.ts) `initFirebase()` (reCAPTCHA Enterprise on the web, debug token on localhost).
 - **Remote Config + Firestore policy**: `loadPolicy()` / `publishPolicy()` in the same file.
 - **Firestore stats**: `recordStats()` (payload from `statsDelta()` in [`pipeline.ts`](packages/core/src/pipeline.ts): numbers only).
-- **Auth**: Google sign-in in [`apps/web/src/fb.ts`](apps/web/src/fb.ts); team roles via `ensureTeam()`.
+- **Auth**: Google sign-in in [`apps/web/src/fb.ts`](apps/web/src/fb.ts) (popup) and in the extension via
+  `chrome.identity` → `signInWithCredential` ([`background.ts`](apps/extension/src/background.ts), [`offscreen.ts`](apps/extension/src/offscreen.ts)); team roles via `ensureTeam()`.
 - Security rules: [`firestore.rules`](firestore.rules).
 
 ### Policy publishing (honest version)
@@ -75,6 +112,16 @@ Only admins can write it (see rules).
    Click **Download Gemini Nano** in the app header; check `chrome://on-device-internals`.
 8. `npm install`, `npm test`, `npm run dev` → http://localhost:5173
 
+### Load the extension
+1. `npm run build:ext`
+2. `chrome://extensions` → Developer mode → **Load unpacked** → `apps/extension/dist`
+3. App Check: the extension can't load reCAPTCHA, so set `VITE_APPCHECK_DEBUG_TOKEN` to a registered debug token
+   (same one as the web app is fine) before building.
+4. Sign-in (optional; needed for team policy from Firestore and team counters): in Google Cloud console → Credentials,
+   create an OAuth client of type **Chrome extension** with the extension's ID, put it in `VITE_EXT_OAUTH_CLIENT_ID`,
+   rebuild. Without sign-in the extension uses Remote Config defaults and keeps counts locally.
+5. Open chatgpt.com, paste a prompt with private details, press Enter.
+
 The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); everyone after joins as a member.
 
 ## Demo scenarios (invented data)
@@ -86,7 +133,17 @@ The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); eve
 - Arabic gets the interface and pattern detection only: Chrome's on-device model supports en, es, ja, de, fr.
 - Nano can miss items; that's why the review step exists.
 - Firebase docs say `inferenceSource` is `"ON_DEVICE"`; the SDK value is `"on_device"`, so the code compares against the `InferenceSource` constant.
-- The Chrome extension (`apps/extension`) is not built yet.
+- Extension on chatgpt.com is the primary target; Gemini, Claude and Gmail selectors are best-effort. Gmail never
+  auto-sends: Maskr fills in the masked text and you press Send.
+- The extension restores tokens in the assistant's reply, not in your own sent message bubble (that keeps the tokens).
+- One Nano call returns both entities and the risk score (the table lists them as two tasks; both are on-device only).
+- The team is an open demo team: any signed-in user can join `demo` as a member.
+
+## Stubs and not yet verified
+- Not yet run against a live Firebase project: the code builds and the core tests pass, and the web UI was checked in
+  patterns-only mode, but Nano detection, cloud answers, Firestore rules and Remote Config need a real project.
+- The extension has been built but not yet loaded and tested on chatgpt.com.
+- No Cloud Function: policy publishing is the Firestore override described above.
 
 ## License
 Apache 2.0, see [LICENSE](LICENSE).
