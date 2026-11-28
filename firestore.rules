@@ -6,7 +6,8 @@ service cloud.firestore {
     function isAdmin(teamId) { return request.auth != null && request.auth.uid in team(teamId).admins; }
 
     match /teams/{teamId} {
-      allow read: if isMember(teamId);
+      // Any signed-in user may read the team doc (name and uids): ensureTeam() must see it exists to join it.
+      allow read: if request.auth != null;
       // First signed-in user creates the team as its only admin.
       allow create: if request.auth != null
         && request.resource.data.admins == [request.auth.uid]
