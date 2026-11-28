@@ -6,13 +6,18 @@ export type Vault = Record<string, string>;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const TOKEN_RE = /\[([A-Z]+)_(\d+)\]/g;
 
-export function mask(text: string, entities: Entity[]): { masked: string; vault: Vault } {
-  const vault: Vault = {};
+/** `existing`: an earlier vault to keep numbering from (a chat tab masks many prompts). Returned vault includes it. */
+export function mask(text: string, entities: Entity[], existing: Vault = {}): { masked: string; vault: Vault } {
+  const vault: Vault = { ...existing };
   const values = entities.filter((e) => e.enabled && e.value).sort((a, b) => b.value.length - a.value.length);
   if (!values.length) return { masked: text, vault };
   const typeOf = new Map(values.map((e) => [e.value, e.type] as const));
-  const tokenOf = new Map<string, string>();
+  const tokenOf = new Map<string, string>(Object.entries(existing).map(([tok, v]) => [v, tok]));
   const counters: Partial<Record<EntityType, number>> = {};
+  for (const tok of Object.keys(existing)) {
+    const [, type, n] = /^\[([A-Z]+)_(\d+)\]$/.exec(tok) ?? [];
+    if (type) counters[type as EntityType] = Math.max(counters[type as EntityType] ?? 0, +n);
+  }
   // Longest values first in the alternation, so "Jordan Ellis" wins over "Jordan".
   const re = new RegExp(values.map((e) => escapeRe(e.value)).join('|'), 'g');
   const masked = text.replace(re, (v) => {

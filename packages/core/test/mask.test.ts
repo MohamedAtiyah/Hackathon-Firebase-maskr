@@ -26,6 +26,13 @@ describe('mask / restore', () => {
     expect(restore('see [PERSON_9] and [ID_1]', vault).text).toBe('see [PERSON_9] and EMP-48213');
   });
 
+  it('continues numbering from an existing vault', () => {
+    const first = mask('Jordan Ellis called', [ent('PERSON', 'Jordan Ellis')]);
+    const second = mask('Priya Shah and Jordan Ellis', [ent('PERSON', 'Priya Shah'), ent('PERSON', 'Jordan Ellis')], first.vault);
+    expect(second.masked).toBe('[PERSON_2] and [PERSON_1]');
+    expect(second.vault).toEqual({ '[PERSON_1]': 'Jordan Ellis', '[PERSON_2]': 'Priya Shah' });
+  });
+
   it('assertMasked throws if a value survived', () => {
     expect(() => assertMasked('hi Jordan', [ent('PERSON', 'Jordan')])).toThrow();
     expect(() => assertMasked('hi [PERSON_1]', [ent('PERSON', 'Jordan')])).not.toThrow();

@@ -1,0 +1,254 @@
+import {
+  assertMasked, decideRoute, DEFAULT_POLICY, detectPatterns, ENTITY_TYPES, heuristicRisk, mask, riskLevel, statsDelta, t, TOKEN_RE,
+  type Analysis, type Entity, type EntityType, type Policy, type Vault,
+} from '@maskr/core';
+import { getSettings, siteOn, type AnswerRes, type StatusRes } from './msg';
+import { SITES } from './sites';
+
+const HOST = location.hostname.replace(/^www\./, '');
+const SITE = SITES[HOST];
+/** token -> real value for this tab. Memory only: gone when the tab closes. */
+let vault: Vault = {};
+let policy: Policy = DEFAULT_POLICY;
+let bypass = false;
+let enabled = false;
+
+const send = <T,>(msg: object): Promise<T> => chrome.runtime.sendMessage(msg);
+
+async function refresh() {
+  enabled = siteOn(await getSettings(), HOST);
+  const st = await send<StatusRes | { error: string }>({ kind: 'status' }).catch(() => null);
+  if (st && !('error' in st)) policy = st.policy;
+}
+chrome.storage.onChanged.addListener(refresh);
+
+// ---------- prompt box ----------
+const inputFrom = (node: EventTarget | null) => (node instanceof Element ? (node.closest(SITE.input) as HTMLElement | null) : null);
+const findInput = () => inputFrom(document.activeElement) ?? (document.querySelector(SITE.input) as HTMLElement | null);
+const readText = (el: HTMLElement) => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).trim();
+
+function writeText(el: HTMLElement, text: string): boolean {
+  el.focus();
+  if (el instanceof HTMLTextAreaElement) {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, text);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    const sel = getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('insertText', false, text);
+  }
+  return readText(el).replace(/\s+/g, ' ') === text.trim().replace(/\s+/g, ' ');
+}
+
+function submit(el: HTMLElement): boolean {
+  if (!SITE.send) return false;
+  bypass = true;
+  setTimeout(() => (bypass = false), 800);
+  const btn = document.querySelector<HTMLButtonElement>(SITE.send);
+  if (btn) { btn.click(); return true; }
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+  return true;
+}
+
+async function analyze(text: string): Promise<Analysis> {
+  const res = await send<Analysis | { error: string }>({ kind: 'analyze', text }).catch((e) => ({ error: String(e) }));
+  if (!('error' in res)) return res;
+  // Extension pages unreachable: still mask with patterns, never send raw.
+  const entities = detectPatterns(text, policy.custom_terms);
+  return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
+}
+
+async function intercept(e: Event, el: HTMLElement) {
+  if (bypass || !enabled) return;
+  const text = readText(el);
+  if (!text) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  chip(t('composer.analyzing'));
+  const analysis = await analyze(text);
+  if (!analysis.entities.length && decideRoute(analysis.risk, policy.risk_threshold).route === 'cloud') {
+    hideChip();
+    submit(el);
+    return;
+  }
+  openPanel(el, text, analysis);
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !SITE.send) return;
+  const el = inputFrom(e.target);
+  if (el) intercept(e, el);
+}, true);
+
+document.addEventListener('click', (e) => {
+  if (!SITE.send || !(e.target instanceof Element) || !e.target.closest(SITE.send)) return;
+  const el = findInput();
+  if (el) intercept(e, el);
+}, true);
+
+document.addEventListener('paste', (e) => {
+  const el = inputFrom(e.target);
+  if (!el || !enabled) return;
+  setTimeout(async () => {
+    const text = readText(el);
+    const a = await analyze(text);
+    if (a.entities.length) chip(t('review.items', { n: a.entities.length }), () => openPanel(el, text, a));
+  }, 50);
+}, true);
+
+// ---------- UI (shadow DOM, design tokens) ----------
+const root = document.createElement('maskr-root');
+const shadow = root.attachShadow({ mode: 'closed' });
+shadow.innerHTML = `<style>
+:host { all: initial; }
+* { box-sizing: border-box; font: 13px/1.45 Inter, system-ui, sans-serif; color: #f4f2ff; }
+.chip, .panel { position: fixed; inset-inline-end: 20px; inset-block-end: 96px; z-index: 2147483647; background: #1f1b3d; border: 1px solid #36306a; border-radius: 16px; box-shadow: 0 8px 32px rgb(0 0 0 / .4); }
+.chip { padding: 6px 12px; border-radius: 999px; cursor: pointer; color: #a9a1f5; }
+.panel { inline-size: 380px; max-block-size: 70vh; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .spacer { flex: 1; }
+.badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid; }
+.device { color: #5cc8b8; } .cloud { color: #e8907a; } .warn { color: #f2c26b; border: 1px solid #f2c26b; border-radius: 10px; padding: 8px; }
+.item { display: grid; grid-template-columns: auto auto 1fr auto; gap: 6px; align-items: center; border-block-end: 1px solid #36306a; padding-block: 4px; }
+.token { color: #a9a1f5; background: #3a3175; border-radius: 6px; padding-inline: 4px; font-family: ui-monospace, monospace; }
+.muted { color: #a9a5c9; } .dim { color: #6f6a99; font-size: 11px; }
+.preview { white-space: pre-wrap; background: #14122c; border: 1px dashed #36306a; border-radius: 12px; padding: 8px; max-block-size: 160px; overflow: auto; }
+button { cursor: pointer; border-radius: 10px; border: 1px solid #36306a; background: #2a2550; padding: 6px 12px; }
+button.primary { background: #7c6cf0; border-color: #7c6cf0; } button:disabled { opacity: .45; cursor: not-allowed; }
+input, select { background: #14122c; border: 1px solid #36306a; border-radius: 8px; padding: 4px 6px; }
+.answer { white-space: pre-wrap; }
+</style><div id="ui"></div>`;
+const ui = shadow.getElementById('ui')!;
+document.documentElement.append(root);
+
+const h = (tag: string, props: Record<string, any> = {}, ...kids: (Node | string | null)[]) => {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...kids.filter((k): k is Node | string => k !== null));
+  return el;
+};
+
+function chip(label: string, onClick?: () => void) {
+  ui.replaceChildren(h('div', { className: 'chip', textContent: label, onclick: onClick ?? null, role: 'status' }));
+}
+const hideChip = () => ui.replaceChildren();
+
+function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
+  let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
+  const decision = decideRoute(analysis.risk, policy.risk_threshold);
+  const level = riskLevel(analysis.risk, policy.risk_threshold);
+
+  const render = (answer?: Node) => {
+    const { masked } = mask(text, entities, vault);
+    const items = entities.map((e, i) => h('label', { className: 'item' },
+      h('input', { type: 'checkbox', checked: e.enabled, onchange: () => { entities[i] = { ...e, enabled: !e.enabled }; render(); } }),
+      h('span', { className: 'token', textContent: e.type }),
+      h('span', { textContent: e.value }),
+      h('span', { className: 'dim', textContent: t(`review.source.${e.source}`) }),
+    ));
+    const addInput = h('input', { placeholder: t('review.addPlaceholder'), ariaLabel: t('review.addPlaceholder') }) as HTMLInputElement;
+    const addType = h('select', { ariaLabel: 'Type' }, ...ENTITY_TYPES.map((x) => h('option', { textContent: x }))) as HTMLSelectElement;
+    const add = () => {
+      const v = addInput.value.trim();
+      if (v && text.includes(v)) { entities = [...entities.filter((x) => x.value !== v), { type: addType.value as EntityType, value: v, source: 'manual', enabled: true }]; render(); }
+    };
+    ui.replaceChildren(h('div', { className: 'panel', role: 'dialog', ariaLabel: t('review.title') },
+      h('div', { className: 'row' },
+        h('b', { textContent: t('review.items', { n: entities.filter((e) => e.enabled).length }) }),
+        h('span', { className: `badge ${level === 'high' ? 'cloud' : level === 'medium' ? 'warn' : 'device'}`, textContent: `${t(`risk.${level}`)} · ${analysis.risk}` }),
+        h('span', { className: 'spacer' }),
+        h('button', { textContent: '×', ariaLabel: 'Close', onclick: hideChip }),
+      ),
+      analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
+      h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
+      h('div', {}, ...items),
+      h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
+      h('div', { className: 'muted', textContent: t('review.cloudSees') }),
+      h('div', { className: 'preview', textContent: masked }),
+      h('div', { className: 'row' },
+        h('span', { className: 'spacer' }),
+        h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: keepLocal }),
+        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: sendMasked }),
+      ),
+      answer ?? null,
+    ));
+  };
+
+  function sendMasked() {
+    const res = mask(text, entities, vault);
+    assertMasked(res.masked, entities);
+    vault = res.vault;
+    send({ kind: 'stats', delta: statsDelta(entities, 'cloud') });
+    if (writeText(el, res.masked) && submit(el)) {
+      chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
+      return;
+    }
+    // Selector broke, or Gmail (never auto-send): hand the masked text over by clipboard instead.
+    navigator.clipboard.writeText(res.masked).catch(() => {});
+    render(h('div', { className: 'warn', textContent: 'Masked text copied to the clipboard. Paste it into the box and send.' }));
+  }
+
+  async function keepLocal() {
+    render(h('div', { className: 'muted', textContent: '…' }));
+    const res = await send<AnswerRes>({ kind: 'answerLocal', text });
+    if ('error' in res) return render(h('div', { className: 'warn', textContent: t('error.nanoUnavailable') }));
+    send({ kind: 'stats', delta: statsDelta(entities, 'device') });
+    render(h('div', {}, h('span', { className: 'badge device', textContent: `● ${t('badge.device')}` }), h('div', { className: 'answer', textContent: res.text })));
+  }
+
+  render();
+}
+
+// ---------- restore replies in place ----------
+// Text nodes are updated in place (no new elements), so the site's own framework keeps working;
+// the teal highlight uses the CSS Custom Highlight API instead of wrapping spans.
+const restoredRanges = new Map<Text, [number, number][]>();
+const style = document.createElement('style');
+style.textContent = '::highlight(maskr-restored) { background-color: rgb(92 200 184 / .25); color: #5cc8b8; }';
+document.head.append(style);
+
+function restoreNode(node: Text): number {
+  const value = node.nodeValue ?? '';
+  if (!TOKEN_RE.test(value)) return 0;
+  TOKEN_RE.lastIndex = 0;
+  let out = '';
+  let last = 0;
+  const ranges: [number, number][] = [];
+  for (const m of value.matchAll(TOKEN_RE)) {
+    const real = vault[m[0]];
+    if (real === undefined) continue;
+    out += value.slice(last, m.index);
+    ranges.push([out.length, out.length + real.length]);
+    out += real;
+    last = m.index! + m[0].length;
+  }
+  if (!ranges.length) return 0;
+  node.nodeValue = out + value.slice(last);
+  restoredRanges.set(node, [...(restoredRanges.get(node) ?? []), ...ranges]);
+  return ranges.length;
+}
+
+let timer = 0;
+function restoreAll() {
+  if (!Object.keys(vault).length) return;
+  let n = 0;
+  for (const reply of document.querySelectorAll(SITE.reply)) {
+    const walker = document.createTreeWalker(reply, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) n += restoreNode(walker.currentNode as Text);
+  }
+  const hl = new Highlight();
+  for (const [node, ranges] of restoredRanges) {
+    if (!node.isConnected) { restoredRanges.delete(node); continue; }
+    for (const [s, e] of ranges) {
+      if (e > (node.nodeValue?.length ?? 0)) continue;
+      const r = new Range(); r.setStart(node, s); r.setEnd(node, e); hl.add(r);
+    }
+  }
+  CSS.highlights.set('maskr-restored', hl);
+  if (n) chip(`● ${t('restored', { n: hl.size })}`);
+}
+new MutationObserver(() => { clearTimeout(timer); timer = window.setTimeout(restoreAll, 250); })
+  .observe(document.body, { subtree: true, childList: true, characterData: true });
+
+refresh();
