@@ -3,7 +3,8 @@ import { leaks, type CustomTerm, type Entity } from '@maskr/core';
 /** The site's prompt box, as the guard sees it. */
 export interface Editor {
   read(): string;
-  write(text: string): void;
+  /** Replaces the whole box. */
+  write(text: string): void | Promise<void>;
   /** Clicks the site's send button. Must only be called by guardedSubmit. */
   submit(): void;
 }
@@ -21,7 +22,7 @@ export async function guardedSubmit(
   editor: Editor, text: string, entities: Entity[], terms: CustomTerm[], settle: () => Promise<void>,
 ): Promise<SubmitResult> {
   if (norm(editor.read()) !== norm(text)) {
-    editor.write(text);
+    await editor.write(text);
     await settle();
   }
   const now = editor.read();

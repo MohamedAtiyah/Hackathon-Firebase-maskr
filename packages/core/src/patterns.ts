@@ -40,6 +40,11 @@ const DETECTORS: Detector[] = [
     re: /(?:[$€£]|\b(?:USD|AED|EUR|GBP) ?)\d{1,3}(?:,\d{3})*(?:\.\d+)?(?: ?[kKmM]\b)?|\b\d{1,3}(?:,\d{3})*(?:\.\d+)? ?(?:USD|AED|EUR|GBP|dollars|dirhams)\b/g,
   },
   { type: 'ID', re: /\b[A-Z]{1,4}-?\d{5,}\b/g }, // employee IDs, passports (EMP-48213, X4419027)
+  {
+    // shortcut: a fixed list of common health terms as a floor under Nano; Nano covers the long tail.
+    type: 'HEALTH',
+    re: /\b(?:(?:knee|back|hip|heart|shoulder|brain|spinal|eye|dental|neck|wrist|ankle)\s+)?(?:surgery|injury|cancer|diabetes|pregnan(?:t|cy)|depression|anxiety|HIV|chemotherapy|diagnosis|illness|disability|rehab(?:ilitation)?|sick leave|mental health|miscarriage|stroke|seizures?|epilepsy|asthma|PTSD|ADHD|autism|dementia)\b/gi,
+  },
 ];
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -101,4 +106,17 @@ export function detectNames(text: string): Entity[] {
     if (value.includes(' ') || value.includes('-')) out.push({ type: 'PERSON', value, source: 'pattern', enabled: true });
   }
   return dedupe(out);
+}
+
+/**
+ * Drops an item whose every occurrence sits inside a longer item ("72,400" inside "$72,400"), so one value isn't
+ * listed twice. A standalone occurrence keeps it ("Jordan agreed" keeps "Jordan" next to "Jordan Ellis").
+ */
+export function dropCovered(entities: Entity[], text: string): Entity[] {
+  const spans = (v: string) => [...text.matchAll(new RegExp(escapeRe(v), 'g'))].map((m) => [m.index!, m.index! + v.length]);
+  return entities.filter((e) => {
+    const longer = entities.filter((o) => o.value.length > e.value.length && o.value.includes(e.value)).flatMap((o) => spans(o.value));
+    const own = spans(e.value);
+    return !own.length || !own.every(([s, end]) => longer.some(([ls, le]) => s >= ls && end <= le));
+  });
 }

@@ -14,13 +14,18 @@ export interface FirebaseEngine extends Engine {
   downloadNano(onProgress: (fraction: number) => void): Promise<void>;
 }
 
-export function createEngine(app: FirebaseApp): FirebaseEngine {
+/** `extension`: Chrome allows sampling params (temperature/topK) only in extensions, so only there is detection made greedy. */
+export function createEngine(app: FirebaseApp, { extension = false } = {}): FirebaseEngine {
   const ai = getAI(app, { backend: new GoogleAIBackend() });
 
   // Detection + risk: ONLY_ON_DEVICE. Never "prefer on-device": its cloud fallback would send raw text.
   const detector = getGenerativeModel(ai, {
     mode: InferenceMode.ONLY_ON_DEVICE,
-    onDeviceParams: { createOptions: EN, promptOptions: { responseConstraint: DETECTION_SCHEMA } },
+    onDeviceParams: {
+      // topK 1 = same items every run for the same text. Cast: Firebase's type omits Chrome's extension-only params.
+      createOptions: (extension ? { ...EN, temperature: 0.1, topK: 1 } : EN) as typeof EN,
+      promptOptions: { responseConstraint: DETECTION_SCHEMA },
+    },
   });
   // High-risk answers: ONLY_ON_DEVICE, raw text stays here.
   const local = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: { createOptions: EN } });

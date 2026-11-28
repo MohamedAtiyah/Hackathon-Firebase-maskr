@@ -1,6 +1,6 @@
 import { assertMasked, mask, restoreParts, type Part, type Vault } from './mask';
 import type { Detection } from './nano';
-import { dedupe, detectNames, detectPatterns } from './patterns';
+import { dedupe, detectNames, detectPatterns, dropCovered } from './patterns';
 import { decideRoute, heuristicRisk, type RouteDecision } from './router';
 import type { Entity, InferenceSourceLabel, Policy, UserMode } from './types';
 
@@ -37,7 +37,7 @@ export async function analyze(text: string, policy: Policy, engine: Engine): Pro
     nano = await engine.detect(text, policy).catch((err) => (console.warn('maskr: Nano detection failed', err), null));
   }
   // Name check goes last so Nano's types (e.g. PLACE) win over its PERSON guesses.
-  const entities = dedupe([...patterns, ...(nano?.entities ?? []), ...detectNames(text)]).filter(allowed);
+  const entities = dropCovered(dedupe([...patterns, ...(nano?.entities ?? []), ...detectNames(text)]).filter(allowed), text);
   if (!nano) return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
   return { entities, risk: nano.risk, reason: nano.reason, detector: 'nano' };
 }

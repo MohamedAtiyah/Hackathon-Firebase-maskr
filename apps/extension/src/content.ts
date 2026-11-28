@@ -1,5 +1,5 @@
 import {
-  decideRoute, dedupe, DEFAULT_POLICY, detectNames, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, riskLevel, statsDelta, t, TOKEN_RE,
+  decideRoute, dedupe, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
 import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
@@ -16,6 +16,8 @@ let bypass = false;
 let enabled = false;
 /** While Maskr is checking or the review panel is open, every native send is blocked. */
 let reviewing = false;
+/** Opens the panel for a held paste whose chip is showing. */
+let pendingOpen: (() => void) | null = null;
 
 // Logs counts and types only, never prompt text or values.
 const log = (...a: unknown[]) => console.info('[maskr]', ...a);
@@ -45,21 +47,46 @@ const findInput = () =>
   inputFrom(document.activeElement) ?? ([...document.querySelectorAll<HTMLElement>(SITE.input)].find(visible) ?? null);
 const readText = (el: HTMLElement) => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).trim();
 
+const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+/**
+ * Inserts `text` at the editor's selection through the editor's own paste handler (a synthetic paste with a
+ * DataTransfer), the same path a real paste takes, so the editor's state, not just its DOM, gets the text.
+ * Falls back to execCommand when the editor doesn't handle synthetic pastes.
+ */
+function insertAtSelection(el: HTMLElement, text: string) {
+  if (el instanceof HTMLTextAreaElement) {
+    const { selectionStart: a, selectionEnd: b, value } = el;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value.slice(0, a) + text + value.slice(b));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
+  const dt = new DataTransfer();
+  dt.setData('text/plain', text);
+  const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+  const target = (getSelection()?.anchorNode instanceof Node && el.contains(getSelection()!.anchorNode) ? getSelection()!.anchorNode! : el);
+  bypass = true; // our own paste listener must let this one through
+  try {
+    (target instanceof Element ? target : target.parentElement ?? el).dispatchEvent(ev);
+  } finally {
+    bypass = false;
+  }
+  if (!ev.defaultPrevented) document.execCommand('insertText', false, text);
+}
+
 function editorFor(el: HTMLElement): Editor {
   return {
     read: () => readText(el),
-    write(text) {
+    async write(text) {
       el.focus();
-      if (el instanceof HTMLTextAreaElement) {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, text);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        return;
-      }
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      getSelection()!.removeAllRanges();
-      getSelection()!.addRange(range);
-      document.execCommand('insertText', false, text);
+      if (!(el instanceof HTMLTextAreaElement)) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+        await frame(); // let the editor pick up the new selection (selectionchange) before pasting over it
+      } else el.select();
+      insertAtSelection(el, text);
     },
     submit() {
       const btn = [...document.querySelectorAll<HTMLButtonElement>(SITE.send!)].find(visible);
@@ -85,7 +112,7 @@ async function analyze(text: string): Promise<Analysis> {
   }
   // Extension pages unreachable: still mask with patterns, never send raw.
   log('analyze fell back to local patterns:', res.error);
-  const entities = dedupe([...detectPatterns(text, policy.custom_terms), ...detectNames(text)]);
+  const entities = dropCovered(dedupe([...detectPatterns(text, policy.custom_terms), ...detectNames(text)]), text);
   return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
 }
 
@@ -96,7 +123,10 @@ async function intercept(e: Event, el: HTMLElement) {
   // Block first, decide later: nothing typed into the box leaves without passing the guard.
   e.preventDefault();
   e.stopImmediatePropagation();
-  if (reviewing) return log(`send blocked (${e.type}): review in progress`);
+  if (reviewing) {
+    log(`send blocked (${e.type}): review in progress`);
+    return pendingOpen?.();
+  }
   log(`submit intercepted (${e.type})`);
   await review(el);
 }
@@ -112,11 +142,12 @@ async function review(el: HTMLElement) {
     log(`clean prompt: ${result}`);
     if (result === 'sent') return done();
   }
-  openPanel(el, text, analysis);
+  openPanel(el, text, analysis, 'box');
 }
 
 function done() {
   reviewing = false;
+  pendingOpen = null;
   ui.replaceChildren();
 }
 
@@ -138,23 +169,47 @@ document.addEventListener('submit', (e) => {
   if (el) intercept(e, el);
 }, true);
 
-document.addEventListener('paste', (e) => {
-  const el = inputFrom(e.target);
-  if (!el || !enabled) return;
-  log('paste detected');
-  chip(t('composer.analyzing'));
-  setTimeout(async () => {
-    const a = await analyze(readText(el));
-    if (reviewing) return; // a send started meanwhile and owns the UI
-    // Chip only opens the panel, never sends. The panel re-reads the box, since it may have changed since the paste.
-    if (a.entities.length) chip(t('review.items', { n: a.entities.length }), () => { reviewing = true; review(el); });
-    else ui.replaceChildren();
-  }, 50);
+// Keystrokes and pastes inside Maskr's panel stay in the panel: the site never sees them, so it can't steal focus.
+for (const type of ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'paste', 'copy', 'cut']) {
+  window.addEventListener(type, (e) => { if (e.composedPath().includes(root)) e.stopPropagation(); }, true);
+}
+
+// Window + capture: runs before the editor's own paste handler, so a pasted prompt never lands in the page raw.
+window.addEventListener('paste', (e) => {
+  if (bypass || !enabled) return;
+  const el = inputFrom(e.target) ?? inputFrom(document.activeElement);
+  if (!el) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (t?.closest('[contenteditable="true"], textarea')) log(`paste in an editor Maskr doesn't know: <${t.tagName.toLowerCase()} id="${t.id}" class="${t.className}">`);
+    return;
+  }
+  const text = e.clipboardData?.getData('text/plain') ?? '';
+  if (!text.trim()) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  log('paste held for review');
+  reviewPaste(el, text);
 }, true);
+
+async function reviewPaste(el: HTMLElement, text: string) {
+  reviewing = true;
+  chip(t('composer.analyzing'));
+  const a = await analyze(text);
+  if (!a.entities.length && decideRoute(a.risk, policy.risk_threshold).route === 'cloud') {
+    log('paste is clean, inserting it');
+    done();
+    el.focus();
+    return insertAtSelection(el, text);
+  }
+  // Chip only opens the panel, never sends.
+  pendingOpen = () => { pendingOpen = null; openPanel(el, text, a, 'paste'); };
+  chip(t('review.items', { n: a.entities.length }), pendingOpen);
+}
 
 // ---------- UI (shadow DOM, design tokens) ----------
 const root = document.createElement('maskr-root');
-const shadow = root.attachShadow({ mode: 'closed' });
+// Closed so the site's scripts can't read real values in the panel; the e2e build opens it for Playwright.
+const shadow = root.attachShadow({ mode: import.meta.env.VITE_E2E ? 'open' : 'closed' });
 shadow.innerHTML = `<style>
 :host { all: initial; }
 * { box-sizing: border-box; font: 13px/1.45 Inter, system-ui, sans-serif; color: #f4f2ff; }
@@ -187,8 +242,13 @@ function chip(label: string, onClick?: () => void) {
   ui.replaceChildren(h('div', { className: 'chip', textContent: label, onclick: onClick ?? null, role: 'status' }));
 }
 
-function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
+/**
+ * `paste`: `text` is a held paste, not yet in the box; Send masked inserts the masked version, then sends the box.
+ * `box`: `text` is the whole box; Send masked replaces it.
+ */
+function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'paste' | 'box') {
   reviewing = true;
+  pendingOpen = null;
   let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
   // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
   const openedAt = performance.now();
@@ -233,7 +293,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
   };
 
   async function sendMasked() {
-    if (readText(el) !== text) {
+    if (mode === 'box' && readText(el) !== text) {
       // The box changed after the check (typing, draft restore): check again rather than mask stale text.
       return review(el);
     }
@@ -245,13 +305,32 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
       return render(h('div', { className: 'warn', textContent: `${left.length} more item(s) found. Review them, then send again.` }));
     }
     vault = res.vault;
-    const result = SITE.send ? await guardedSubmit(editorFor(el), res.masked, entities, policy.custom_terms, settle) : 'mismatch';
+    let target = res.masked;
+    if (mode === 'paste') {
+      el.focus();
+      insertAtSelection(el, res.masked);
+      await settle();
+      target = readText(el);
+      // Whatever else is in the box (a restored draft) must be clean too, or the whole box gets reviewed.
+      if (leaks(target, entities, policy.custom_terms).length) {
+        log('box has other unmasked content, reviewing the whole box');
+        return review(el);
+      }
+    }
+    const before = userBubbles().length;
+    const result = SITE.send ? await guardedSubmit(editorFor(el), target, entities, policy.custom_terms, settle) : 'mismatch';
     log(`send masked: ${result}`);
     if (result === 'sent') {
       send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
       reviewing = false;
       chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
+      confirmSent(before, entities);
       return;
+    }
+    if (mode === 'paste') {
+      // Nothing was sent; the masked text is in the box for the user to send.
+      reviewing = false;
+      return render(h('div', { className: 'warn', textContent: 'Nothing was sent. The masked text is in the box: check it, then send.' }));
     }
     // The box wouldn't take the masked text, or Gmail (never auto-send): nothing was sent. Hand it over by clipboard.
     navigator.clipboard.writeText(res.masked).catch(() => {});
@@ -267,6 +346,25 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
   }
 
   render();
+}
+
+// ---------- after sending: check what the site actually received ----------
+const userBubbles = () => (SITE.userMsg ? document.querySelectorAll<HTMLElement>(SITE.userMsg) : ([] as unknown as NodeListOf<HTMLElement>));
+
+/** Watches for the new user message and raises the alarm if any real value is in it. */
+async function confirmSent(before: number, entities: Entity[]) {
+  if (!SITE.userMsg) return;
+  for (let i = 0; i < 40 && userBubbles().length <= before; i++) await new Promise((r) => setTimeout(r, 250));
+  const bubble = [...userBubbles()].at(-1);
+  if (!bubble || userBubbles().length <= before) return log('send not confirmed: no new user message appeared');
+  const leaked = entities.filter((e) => e.enabled && bubble.innerText.includes(e.value));
+  if (!leaked.length) return log('send confirmed: the site received masked text only');
+  log(`LEAK: the site received ${leaked.length} unmasked item(s) [${leaked.map((e) => e.type)}]`);
+  ui.replaceChildren(h('div', { className: 'panel', role: 'alert' },
+    h('b', { className: 'cloud', textContent: `⚠ ${leaked.length} private item(s) reached the site unmasked` }),
+    h('div', { className: 'muted', textContent: 'Maskr wrote the masked text, but the site sent the original. Delete this chat, and turn Maskr off for this site until it is fixed.' }),
+    h('button', { textContent: '×', ariaLabel: 'Close', onclick: done }),
+  ));
 }
 
 // ---------- restore replies in place ----------

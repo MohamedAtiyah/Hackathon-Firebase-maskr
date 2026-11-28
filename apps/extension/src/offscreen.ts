@@ -5,7 +5,7 @@ import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithCredential }
 import type { StatusRes } from './msg';
 
 const { app, db } = initFirebase({ extension: true });
-const engine = createEngine(app);
+const engine = createEngine(app, { extension: true });
 const auth = getAuth(app);
 let policy: Policy = DEFAULT_POLICY;
 let syncedAt: number | null = null;

@@ -122,6 +122,23 @@ Only admins can write it (see rules).
    rebuild. Without sign-in the extension uses Remote Config defaults and keeps counts locally.
 5. Open chatgpt.com, paste a prompt with private details, press Enter.
 
+### Tests
+- `npm test`: core unit tests plus the extension's submit-guard tests (privacy invariant #1 against a fake editor).
+- `npm -w @maskr/extension run test:e2e`: loads the **real built extension** in Chrome for Testing (branded Chrome
+  ignores `--load-extension`) on a page served as `https://chatgpt.com/` with a **real ProseMirror editor** whose Send
+  button transmits ProseMirror's state. Checks: a paste never reaches the editor raw, raw Enter/Send are blocked,
+  Send masked transmits only tokens, the reply is restored, panel typing stays in the panel. Uses a cached Playwright
+  Chromium or `CHROME_PATH`. Gemini Nano isn't available there, so it runs in patterns-only mode.
+
+### How the extension keeps raw text out of the site
+1. A paste into the prompt box is caught **before** it lands (window, capture phase) and reviewed from the clipboard
+   text; the raw text never enters the site's editor.
+2. Masked text goes in through the editor's own paste handler (a synthetic paste with a `DataTransfer`), so the
+   editor's state gets it, not just its DOM.
+3. Every send goes through `guardedSubmit`: re-read the box after the editor settles, submit only if it holds exactly
+   the masked text and `leaks()` finds nothing.
+4. After sending, Maskr reads the new user message on the page. If any real value is in it, it shows a red alert.
+
 The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); everyone after joins as a member.
 
 ## Demo scenarios (invented data)
@@ -142,7 +159,11 @@ The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); eve
 ## Stubs and not yet verified
 - Not yet run against a live Firebase project: the code builds and the core tests pass, and the web UI was checked in
   patterns-only mode, but Nano detection, cloud answers, Firestore rules and Remote Config need a real project.
-- The extension has been built but not yet loaded and tested on chatgpt.com.
+- The extension was tested end to end against a real ProseMirror editor, but chatgpt.com itself leaked in an earlier
+  build (fixed by the paste-hold design above; needs re-confirming on the live site). The after-send check is the
+  backstop that reports a leak if the live site behaves differently.
+- Text typed (not pasted) is in the site's editor before Maskr sees it; it is never *sent* raw, but the page can read it.
+- Patterns-only risk is a heuristic: the HR demo scores 80 without Nano (health detail), so it stays on device.
 - No Cloud Function: policy publishing is the Firestore override described above.
 
 ## License

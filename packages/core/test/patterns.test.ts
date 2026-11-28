@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectNames, detectPatterns, ibanValid, luhn } from '../src';
+import { detectNames, detectPatterns, dropCovered, ibanValid, luhn, type Entity } from '../src';
 
 const found = (text: string) => detectPatterns(text).map((e) => [e.type, e.value]);
 
@@ -44,4 +44,16 @@ describe('detectNames', () => {
     expect(names('Draft a formal warning for Jordan Ellis (ID EMP-48213). His manager Priya Shah wants it fair.')).toEqual(['Jordan Ellis', 'Priya Shah']));
   it('strips greetings and titles', () => expect(names('Dear Jordan Ellis, Dr Ana Torres called.')).toEqual(['Jordan Ellis', 'Ana Torres']));
   it('ignores sentence starts and months', () => expect(names('He missed shifts. In March the Team met.')).toEqual([]));
+});
+
+describe('health terms and overlaps', () => {
+  it('catches common health details', () => {
+    expect(found('recovering from knee surgery after a stroke')).toEqual([['HEALTH', 'knee surgery'], ['HEALTH', 'stroke']]);
+  });
+  it('drops a value that only appears inside a longer one, keeps standalone ones', () => {
+    const text = 'salary $72,400. Jordan Ellis called; Jordan agreed.';
+    const e = (value: string, type: Entity['type']): Entity => ({ type, value, source: 'nano', enabled: true });
+    const kept = dropCovered([e('$72,400', 'MONEY'), e('72,400', 'MONEY'), e('Jordan Ellis', 'PERSON'), e('Jordan', 'PERSON')], text);
+    expect(kept.map((x) => x.value)).toEqual(['$72,400', 'Jordan Ellis', 'Jordan']);
+  });
 });
