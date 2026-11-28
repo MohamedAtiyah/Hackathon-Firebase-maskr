@@ -124,10 +124,13 @@ Only admins can write it (see rules).
 
 ### Tests
 - `npm test`: core unit tests plus the extension's submit-guard tests (privacy invariant #1 against a fake editor).
+- The content script logs `[maskr] content script ready, build <version>+<commit>.<time>` so you can tell which build
+  Chrome is running.
 - `npm -w @maskr/extension run test:e2e`: loads the **real built extension** in Chrome for Testing (branded Chrome
   ignores `--load-extension`) on a page served as `https://chatgpt.com/` with a **real ProseMirror editor** whose Send
   button transmits ProseMirror's state. Checks: a paste never reaches the editor raw, raw Enter/Send are blocked,
-  Send masked transmits only tokens, the reply is restored, panel typing stays in the panel. Uses a cached Playwright
+  Send masked transmits only tokens, the reply is restored, panel typing stays in the panel, and in a `?stale=1` mode that mimics chatgpt.com (the site's copy of the prompt
+  only follows real keystrokes/pastes) Send masked sends nothing, Enter stays blocked, and a real ⌘A ⌘V unlocks. Uses a cached Playwright
   Chromium or `CHROME_PATH`. Gemini Nano isn't available there, so it runs in patterns-only mode.
 
 ### How the extension keeps raw text out of the site
@@ -135,8 +138,12 @@ Only admins can write it (see rules).
    text; the raw text never enters the site's editor.
 2. Masked text goes in through the editor's own paste handler (a synthetic paste with a `DataTransfer`), so the
    editor's state gets it, not just its DOM.
-3. Every send goes through `guardedSubmit`: re-read the box after the editor settles, submit only if it holds exactly
-   the masked text and `leaks()` finds nothing.
+3. Every send goes through `guardedSubmit`. The visible text can't prove what the site will send, so it first
+   clears the box and checks that the site's own send button turns **off** (proof that the site's state follows our
+   edits). Then it types the masked text (`execCommand('insertText')`), waits 300 ms, and submits only if the box holds
+   exactly the masked text, `leaks()` finds nothing, and send is enabled.
+   If the site's state didn't follow, nothing is sent: "Couldn't mask safely, nothing was sent". The masked text goes
+   on the clipboard, and **every send stays blocked** until you paste it yourself (⌘A, ⌘V), which the site always takes.
 4. After sending, Maskr reads the new user message on the page. If any real value is in it, it shows a red alert.
 
 The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); everyone after joins as a member.

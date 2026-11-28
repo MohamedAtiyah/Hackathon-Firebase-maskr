@@ -14,7 +14,7 @@ export const SITES: Record<string, SiteConfig> = {
     label: 'ChatGPT',
     // Only the visible ProseMirror editor; ChatGPT also has a hidden <textarea> that must never be targeted.
     input: 'div.ProseMirror[contenteditable="true"], #prompt-textarea[contenteditable="true"]',
-    send: 'button[data-testid="send-button"], #composer-submit-button',
+    send: 'button[data-testid="send-button"], button[aria-label="Send prompt"], #composer-submit-button',
     reply: '[data-message-author-role="assistant"]',
     userMsg: '[data-message-author-role="user"]',
   },

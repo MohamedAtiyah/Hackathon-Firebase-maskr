@@ -44,6 +44,7 @@ beforeAll(async () => {
     executablePath: chromePath(),
     headless: false, // extensions need a headed (or new-headless) browser
     args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`, '--headless=new'],
+    permissions: ['clipboard-read', 'clipboard-write'],
   });
   await ctx.route('https://chatgpt.com/**', (r) => r.fulfill({ contentType: 'text/html', body: html }));
 }, 60_000);
@@ -52,13 +53,13 @@ afterAll(async () => { await ctx?.close(); });
 afterEach(({ task }) => { if (task.result?.state === 'fail') console.log(lastLogs.join('\n')); });
 let lastLogs: string[] = [];
 
-async function openChat(): Promise<Page> {
+async function openChat(query = ''): Promise<Page> {
   const page = await ctx.newPage();
   const logs: string[] = [];
   page.on('console', (m) => m.text().includes('[maskr]') && logs.push(m.text()));
   lastLogs = logs;
   page.on('pageerror', (e) => logs.push('pageerror ' + e.message));
-  await page.goto('https://chatgpt.com/');
+  await page.goto(`https://chatgpt.com/${query}`);
   await page.waitForFunction(() => !!document.querySelector('maskr-root'), null, { timeout: 10_000 });
   await page.waitForTimeout(300);
   return page;
@@ -125,6 +126,34 @@ describe('extension on a real ProseMirror composer', () => {
     await page.waitForTimeout(1500);
     expect(await sent(page)).toEqual([]);
     await page.getByRole('dialog').waitFor({ timeout: 20_000 });
+    await page.close();
+  }, 60_000);
+
+  it('chatgpt.com stale state: Send masked sends nothing, Enter stays blocked, and a real ⌘A ⌘V of the masked text unlocks a safe send', async () => {
+    const page = await openChat('?stale=1');
+    await paste(page, MEDIUM);
+    await page.getByText(/maskr · \d+ items found/).click({ timeout: 20_000 });
+    await page.getByRole('dialog').waitFor();
+    await page.waitForTimeout(500);
+    await shadowClick(page, 'Send masked');
+    await page.getByText("Couldn't mask safely, nothing was sent.").waitFor({ timeout: 10_000 });
+    expect(await sent(page)).toEqual([]);
+    // The bug: the box now *shows* masked text; pressing the site's own Enter / Send must still send nothing.
+    await page.click('#prompt-textarea');
+    await page.keyboard.press('Enter');
+    await page.click('#send', { force: true });
+    await page.waitForTimeout(500);
+    expect(await sent(page)).toEqual([]);
+    // The user's own paste of the masked text (trusted) updates the site's state.
+    await page.click('#prompt-textarea');
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('ControlOrMeta+V');
+    await expect.poll(() => lastLogs.some((l) => l.includes('sends unlocked')), { timeout: 5000 }).toBe(true);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window as any).sent.length > 0, null, { timeout: 10_000 });
+    const out = await sent(page);
+    for (const v of RAW) expect(out[0]).not.toContain(v);
+    expect(out[0]).toContain('[PERSON_1]');
     await page.close();
   }, 60_000);
 

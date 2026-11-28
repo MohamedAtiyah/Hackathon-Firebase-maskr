@@ -9,21 +9,28 @@ const RAW = ['Jordan Ellis', 'EMP-48213', '$72,400', 'knee surgery', 'Priya Shah
 const item = (type: Entity['type'], value: string): Entity => ({ type, value, source: 'nano', enabled: true });
 // What Nano returned in the bug report: it missed Priya Shah.
 const NANO_ITEMS = [item('PERSON', 'Jordan Ellis'), item('ID', 'EMP-48213'), item('MONEY', '$72,400'), item('HEALTH', 'knee surgery')];
+const ALL = [...NANO_ITEMS, item('PERSON', 'Priya Shah')];
 const settle = () => Promise.resolve();
 
-/** Models ProseMirror: DOM changes at once, the state that gets *sent* only catches up on settle (or never). */
-function fakeEditor(initial: string, behaviour: 'commits' | 'rejects' | 'never-settled' = 'commits') {
+/**
+ * Models a site editor. `commits`: our edits reach the state the site sends (plain ProseMirror).
+ * `rejects`: the editor re-renders its own state over our edit. `chatgpt-stale`: our edit changes what you
+ * see, but the state the site sends (and its send button) never follows: the bug seen on chatgpt.com.
+ */
+function fakeEditor(initial: string, behaviour: 'commits' | 'rejects' | 'chatgpt-stale' = 'commits') {
   let dom = initial;
   let state = initial;
   const sent: string[] = [];
   const editor: Editor = {
-    read: () => (behaviour === 'never-settled' ? state : dom),
+    read: () => dom,
+    clear: () => { dom = ''; },
     write: (t) => { dom = t; },
+    sendReady: () => state.trim() !== '',
     submit: () => sent.push(state),
   };
   const settleFn = async () => {
     if (behaviour === 'commits') state = dom;
-    if (behaviour === 'rejects') dom = state; // editor re-renders its own state over our change
+    if (behaviour === 'rejects') dom = state;
   };
   return { editor, sent, settle: settleFn };
 }
@@ -47,9 +54,26 @@ describe('guardedSubmit (invariant #1)', () => {
     expect(sent[0]).toBe(HR);
   });
 
+  it('regression (chatgpt.com): the box shows masked text but the site state is stale: nothing is sent', async () => {
+    const { editor, sent, settle } = fakeEditor(HR, 'chatgpt-stale');
+    const all = [...NANO_ITEMS, item('PERSON', 'Priya Shah')];
+    expect(await guardedSubmit(editor, mask(HR, all).masked, all, [], settle)).toBe('stale');
+    expect(sent).toEqual([]);
+  });
+
+  it('a box that already reads clean but whose site state is stale is never sent by a later Enter', async () => {
+    // After a stale write the DOM is clean; guardedSubmit alone can't see the stale state, so content.ts locks sends
+    // (the "suspect" flag). Here we only check the guard refuses when send isn't ready for the box it sees.
+    const { editor, sent, settle } = fakeEditor('', 'chatgpt-stale');
+    const masked = mask(HR, ALL).masked;
+    editor.write(masked); // DOM clean, state empty
+    expect(await guardedSubmit(editor, masked, ALL, [], settle)).toBe('mismatch');
+    expect(sent).toEqual([]);
+  });
+
   it('editor rejects the write: never submits', async () => {
     const { editor, sent, settle } = fakeEditor(HR, 'rejects');
-    expect(await guardedSubmit(editor, mask(HR, NANO_ITEMS).masked, NANO_ITEMS, [], settle)).toBe('mismatch');
+    expect(await guardedSubmit(editor, mask(HR, ALL).masked, ALL, [], settle)).toBe('stale');
     expect(sent).toEqual([]);
   });
 

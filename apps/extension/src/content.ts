@@ -16,6 +16,12 @@ let bypass = false;
 let enabled = false;
 /** While Maskr is checking or the review panel is open, every native send is blocked. */
 let reviewing = false;
+/**
+ * Set when the site's state didn't follow Maskr's edit: the box may *show* masked text while the site would send the
+ * original. Every send is blocked until the user pastes `lastMasked` themselves (a real paste the site always takes).
+ */
+let suspect = false;
+let lastMasked = '';
 /** Opens the panel for a held paste whose chip is showing. */
 let pendingOpen: (() => void) | null = null;
 
@@ -45,6 +51,7 @@ const inputFrom = (node: EventTarget | null) => (node instanceof Element ? (node
 const visible = (el: Element) => el.getClientRects().length > 0;
 const findInput = () =>
   inputFrom(document.activeElement) ?? ([...document.querySelectorAll<HTMLElement>(SITE.input)].find(visible) ?? null);
+const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 const readText = (el: HTMLElement) => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).trim();
 
 const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
@@ -61,6 +68,8 @@ function insertAtSelection(el: HTMLElement, text: string) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return;
   }
+  // execCommand fires trusted beforeinput/input events the editor handles itself; never touch innerText/innerHTML.
+  if (document.execCommand('insertText', false, text)) return;
   const dt = new DataTransfer();
   dt.setData('text/plain', text);
   const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
@@ -71,25 +80,38 @@ function insertAtSelection(el: HTMLElement, text: string) {
   } finally {
     bypass = false;
   }
-  if (!ev.defaultPrevented) document.execCommand('insertText', false, text);
 }
+
+async function selectAll(el: HTMLElement) {
+  el.focus();
+  if (el instanceof HTMLTextAreaElement) return el.select();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  getSelection()!.removeAllRanges();
+  getSelection()!.addRange(range);
+  await frame(); // let the editor pick up the new selection (selectionchange) before editing it
+}
+
+/** Looked up fresh every time: sites re-render their send button. */
+const liveSendButton = () => (SITE.send ? [...document.querySelectorAll<HTMLButtonElement>(SITE.send)].find(visible) : undefined);
 
 function editorFor(el: HTMLElement): Editor {
   return {
     read: () => readText(el),
+    async clear() {
+      await selectAll(el);
+      if (!document.execCommand('delete')) insertAtSelection(el, '');
+    },
     async write(text) {
-      el.focus();
-      if (!(el instanceof HTMLTextAreaElement)) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        getSelection()!.removeAllRanges();
-        getSelection()!.addRange(range);
-        await frame(); // let the editor pick up the new selection (selectionchange) before pasting over it
-      } else el.select();
+      await selectAll(el);
       insertAtSelection(el, text);
     },
+    sendReady() {
+      const btn = liveSendButton();
+      return !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+    },
     submit() {
-      const btn = [...document.querySelectorAll<HTMLButtonElement>(SITE.send!)].find(visible);
+      const btn = liveSendButton();
       bypass = true;
       try {
         if (btn) btn.click();
@@ -101,8 +123,8 @@ function editorFor(el: HTMLElement): Editor {
   };
 }
 
-// ProseMirror reads DOM changes back into its state asynchronously; give it two frames plus a beat.
-const settle = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 150))));
+// Editors and the site's own state catch up asynchronously; two frames plus 300ms.
+const settle = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 300))));
 
 async function analyze(text: string): Promise<Analysis> {
   const res = await send<Analysis | { error: string }>({ kind: 'analyze', text }).catch((e) => ({ error: String(e) }));
@@ -119,6 +141,13 @@ async function analyze(text: string): Promise<Analysis> {
 async function intercept(e: Event, el: HTMLElement) {
   if (bypass || !enabled) return;
   const text = readText(el);
+  if (suspect) {
+    // Even an empty-looking box: the site's state may still hold the original.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    log(`send blocked (${e.type}): the site's state may still hold the original`);
+    return showUnsafe();
+  }
   if (!text) return;
   // Block first, decide later: nothing typed into the box leaves without passing the guard.
   e.preventDefault();
@@ -185,6 +214,15 @@ window.addEventListener('paste', (e) => {
   }
   const text = e.clipboardData?.getData('text/plain') ?? '';
   if (!text.trim()) return;
+  if (lastMasked && norm(text) === norm(lastMasked)) {
+    // The user is pasting Maskr's masked text themselves: let the site take it natively, then lift the lock.
+    log('masked paste allowed through');
+    setTimeout(() => {
+      if (norm(readText(el)) === norm(lastMasked)) { suspect = false; log('box holds the masked text from a real paste: sends unlocked'); done(); }
+      else log('box has more than the masked text: select all before pasting');
+    }, 400);
+    return;
+  }
   e.preventDefault();
   e.stopImmediatePropagation();
   log('paste held for review');
@@ -305,17 +343,12 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
       return render(h('div', { className: 'warn', textContent: `${left.length} more item(s) found. Review them, then send again.` }));
     }
     vault = res.vault;
-    let target = res.masked;
-    if (mode === 'paste') {
-      el.focus();
-      insertAtSelection(el, res.masked);
-      await settle();
-      target = readText(el);
-      // Whatever else is in the box (a restored draft) must be clean too, or the whole box gets reviewed.
-      if (leaks(target, entities, policy.custom_terms).length) {
-        log('box has other unmasked content, reviewing the whole box');
-        return review(el);
-      }
+    // Paste mode: the box keeps what was already there (a restored draft) and gets the masked paste after it.
+    const existing = mode === 'paste' ? readText(el) : '';
+    const target = existing ? `${existing}\n${res.masked}` : res.masked;
+    if (leaks(target, entities, policy.custom_terms).length) {
+      log('box has other unmasked content, reviewing the whole box');
+      return review(el);
     }
     const before = userBubbles().length;
     const result = SITE.send ? await guardedSubmit(editorFor(el), target, entities, policy.custom_terms, settle) : 'mismatch';
@@ -327,14 +360,11 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
       confirmSent(before, entities);
       return;
     }
-    if (mode === 'paste') {
-      // Nothing was sent; the masked text is in the box for the user to send.
-      reviewing = false;
-      return render(h('div', { className: 'warn', textContent: 'Nothing was sent. The masked text is in the box: check it, then send.' }));
-    }
-    // The box wouldn't take the masked text, or Gmail (never auto-send): nothing was sent. Hand it over by clipboard.
-    navigator.clipboard.writeText(res.masked).catch(() => {});
-    render(h('div', { className: 'warn', textContent: 'Nothing was sent. The masked text is on your clipboard: replace the text in the box with it, then send.' }));
+    // The site didn't take Maskr's edit, or Gmail (never auto-send). Nothing was sent. Hand over by a real paste.
+    lastMasked = target;
+    suspect = true;
+    navigator.clipboard.writeText(target).catch((e) => log('clipboard write failed', e));
+    render(showUnsafe(false));
   }
 
   async function keepLocal() {
@@ -346,6 +376,15 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis, mode: 'pas
   }
 
   render();
+}
+
+function showUnsafe(asChip = true): Node {
+  const msg = h('div', { className: 'warn' },
+    h('b', { textContent: "Couldn't mask safely, nothing was sent." }),
+    h('div', { textContent: 'The masked text is on your clipboard. Click in the message box, press ⌘A (Ctrl+A), then ⌘V (Ctrl+V), then send.' }),
+  );
+  if (asChip) ui.replaceChildren(h('div', { className: 'panel', role: 'alert' }, msg, h('button', { textContent: 'Copy masked text again', onclick: () => navigator.clipboard.writeText(lastMasked) })));
+  return msg;
 }
 
 // ---------- after sending: check what the site actually received ----------
@@ -360,6 +399,7 @@ async function confirmSent(before: number, entities: Entity[]) {
   const leaked = entities.filter((e) => e.enabled && bubble.innerText.includes(e.value));
   if (!leaked.length) return log('send confirmed: the site received masked text only');
   log(`LEAK: the site received ${leaked.length} unmasked item(s) [${leaked.map((e) => e.type)}]`);
+  suspect = true;
   ui.replaceChildren(h('div', { className: 'panel', role: 'alert' },
     h('b', { className: 'cloud', textContent: `⚠ ${leaked.length} private item(s) reached the site unmasked` }),
     h('div', { className: 'muted', textContent: 'Maskr wrote the masked text, but the site sent the original. Delete this chat, and turn Maskr off for this site until it is fixed.' }),
@@ -418,4 +458,5 @@ function restoreAll() {
 new MutationObserver(() => { clearTimeout(timer); timer = window.setTimeout(restoreAll, 250); })
   .observe(document.body, { subtree: true, childList: true, characterData: true });
 
-refresh().then(() => log(`content script ready on ${HOST}, protection ${enabled ? 'on' : 'off'}`));
+declare const __MASKR_BUILD__: string;
+refresh().then(() => log(`content script ready, build ${__MASKR_BUILD__}, on ${HOST}, protection ${enabled ? 'on' : 'off'}`));
