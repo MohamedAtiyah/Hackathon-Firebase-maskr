@@ -7,3 +7,4 @@ dist/
 .firebase/
 .DS_Store
 service-account*.json
+.claude/

@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function team(teamId) { return get(/databases/$(db)/documents/teams/$(teamId)).data; }
+    function isMember(teamId) { return request.auth != null && request.auth.uid in team(teamId).members; }
+    function isAdmin(teamId) { return request.auth != null && request.auth.uid in team(teamId).admins; }
+
+    match /teams/{teamId} {
+      allow read: if isMember(teamId);
+      // First signed-in user creates the team as its only admin.
+      allow create: if request.auth != null
+        && request.resource.data.admins == [request.auth.uid]
+        && request.resource.data.members == [request.auth.uid];
+      // A signed-in user may only add themself to members (open demo team).
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+        && request.resource.data.members.toSet().difference(resource.data.members.toSet()) == [request.auth.uid].toSet()
+        && resource.data.members.toSet().difference(request.resource.data.members.toSet()).size() == 0;
+
+      match /policy/{doc} {
+        allow read: if isMember(teamId);
+        allow write: if isAdmin(teamId);
+      }
+
+      match /stats/{day} {
+        function counters() {
+          return ['prompts','masked','keptOnDevice','sentCloud','unmasked','PERSON','EMAIL','PHONE','ID','MONEY','HEALTH','PLACE','CODENAME'];
+        }
+        function grows(k) {
+          return !(k in request.resource.data)
+            || (request.resource.data[k] is int
+                && request.resource.data[k] >= (resource == null ? 0 : resource.data.get(k, 0)));
+        }
+        function incrementOnly() {
+          return request.resource.data.keys().hasOnly(counters())
+            && grows('prompts') && grows('masked') && grows('keptOnDevice') && grows('sentCloud')
+            && grows('PERSON') && grows('EMAIL') && grows('PHONE') && grows('ID')
+            && grows('MONEY') && grows('HEALTH') && grows('PLACE') && grows('CODENAME')
+            && !('unmasked' in request.resource.data && request.resource.data.unmasked != 0);
+        }
+        allow read: if isMember(teamId);
+        allow create, update: if isMember(teamId) && incrementOnly();
+      }
+    }
+  }
+}
