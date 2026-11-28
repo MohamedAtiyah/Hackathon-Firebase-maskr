@@ -1,5 +1,5 @@
 import {
-  analyze, decideRoute, ENTITY_TYPES, mask, riskLevel, run, statsDelta, t,
+  analyze, decideRoute, ENTITY_TYPES, heuristicRisk, mask, riskLevel, run, statsDelta, t,
   type Analysis, type Entity, type EntityType, type NanoStatus, type Policy, type RunResult, type UserMode,
 } from '@maskr/core';
 import { recordStats } from '@maskr/core/firebase';
@@ -51,8 +51,9 @@ export function Workspace({ policy, signedIn }: { policy: Policy; signedIn: bool
     if (!pending) return;
     setBusy('answering'); setError('');
     try {
-      const result = await run(pending.prompt, pending.analysis, entities, policy, sendMode, engine);
-      setThread((th) => [...th, { id: Date.now(), prompt: pending.prompt, entities, analysis: pending.analysis, result }]);
+      const analysis = reviewed(pending.analysis);
+      const result = await run(pending.prompt, analysis, entities, policy, sendMode, engine);
+      setThread((th) => [...th, { id: Date.now(), prompt: pending.prompt, entities, analysis, result }]);
       if (signedIn && !result.error) {
         recordStats(db, statsDelta(entities, result.decision.route)).catch((e) => console.warn('maskr: stats not saved', e));
       }
@@ -68,8 +69,10 @@ export function Workspace({ policy, signedIn }: { policy: Policy; signedIn: bool
     setAddValue(''); setError('');
   }
 
+  // Without Nano the risk is a heuristic over the items, so it follows the user's review edits.
+  const reviewed = (a: Analysis) => (a.detector === 'patterns' ? { ...a, risk: heuristicRisk(entities) } : a);
   const last = thread.at(-1);
-  const shown = pending ? { analysis: pending.analysis, entities, prompt: pending.prompt } : last && { analysis: last.analysis, entities: last.entities, prompt: last.prompt };
+  const shown = pending ? { analysis: reviewed(pending.analysis), entities, prompt: pending.prompt } : last && { analysis: last.analysis, entities: last.entities, prompt: last.prompt };
   const decision = shown ? decideRoute(shown.analysis.risk, policy.risk_threshold, pending ? mode : 'auto') : null;
   const effective = last && !pending ? last.result.decision : decision;
   const cloudBlocked = mode === 'device' || (mode === 'auto' && decision?.route === 'device');
@@ -128,7 +131,7 @@ export function Workspace({ policy, signedIn }: { policy: Policy; signedIn: bool
               <span className="spacer" />
               <button className={decision?.route === 'device' ? 'primary' : ''} disabled={!!busy} onClick={() => send('device')}>{t('review.keep')}</button>
               <button className={decision?.route === 'cloud' ? 'primary' : ''} disabled={!!busy || cloudBlocked} onClick={() => send(mode === 'cloud' ? 'cloud' : 'auto')}
-                title={cloudBlocked ? t(`route.reason.${decision?.reason}`, { risk: pending.analysis.risk, threshold: policy.risk_threshold }) : ''}>
+                title={cloudBlocked ? t(`route.reason.${decision?.reason}`, { risk: shown!.analysis.risk, threshold: policy.risk_threshold }) : ''}>
                 {t('review.send')}
               </button>
             </div>
