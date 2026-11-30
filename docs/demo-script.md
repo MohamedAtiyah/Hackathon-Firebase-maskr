@@ -2,41 +2,43 @@
 
 All names and data are invented.
 
-**Before recording**: Gemini Nano shows "ready" in the app header; signed in as the team admin in one Chrome
-profile and as a member in another (or the same account for a solo demo); extension loaded unpacked; chatgpt.com open.
+**Before recording**: do one dry run of every scenario (with Gemini Nano the HR sentence may score above the
+threshold and stay on device; that's fine, just say so). Gemini Nano shows "ready" in the workspace header. Extension
+loaded unpacked; chatgpt.com open. Have `memo.docx` (an invented HR memo) on the desktop. Sign in as the team admin.
 
 ## 0:00 – 0:20 Problem and promise
-"Teams paste HR cases and client files into cloud AI. Maskr redacts on your device, reasons in the cloud,
-and restores locally." Show the landing page's You type → Cloud sees → You get card.
+"Teams paste HR cases and client files into cloud AI. Maskr redacts on your device, reasons in the cloud, and
+restores locally." Landing page: You type → Cloud sees → You get.
 
-## 0:20 – 1:00 Scenario 1: HR warning, masked → cloud
-Workspace, Auto route. Paste:
-> Draft a formal warning for Jordan Ellis (ID EMP-48213, salary $72,400). He missed 6 shifts while recovering
-> from knee surgery. His manager Priya Shah wants it fair but firm.
+## 0:20 – 0:55 Extension on chatgpt.com (the main product)
+Paste:
+> /pm Plan the Project Falcon launch with Jordan Ellis and his manager Priya Shah.
 
-Click **Check**. Point out: items highlighted, source Nano vs Pattern, risk meter under the threshold, "The cloud will
-see" preview with `[PERSON_1]`, `[ID_1]`, `[MONEY_1]`, `[HEALTH_1]`. Click **Send masked**. The answer shows the coral
-**Sent to cloud** badge, teal restored names, "N values restored locally", and the route line.
-Right rail: "Detection + risk: on-device only".
+The text stays in the box as written; the Maskr panel opens: Rules switched to **Project management**, items found,
+"Cloud OK". Your message vs "The cloud will see". Press Enter: nothing happens (blocked). Click **Send masked**: the box
+now holds placeholders and ChatGPT receives only those. Its reply shows the real names restored in teal, in place.
+Popup: rules picker, today's counts, build id.
 
-## 1:00 – 1:40 Scenario 2: case file, high risk → on device, Wi-Fi off
-Turn Wi-Fi off. Paste:
-> Summarize this case file: Ana Torres, passport X4419027, left Santa Rosa in March 2025 after threats from a local
-> group, and now lives with her sister near the bus depot.
+## 0:55 – 1:45 Workspace composer: HR letter → email
+Composer → **Use the HR example** → Check. Point out highlighted items, risk meter with the reason, route badge.
+Continue → "The cloud will see" → **Ask Gemini**. Restore step: real names, ID and salary back in teal, "answered by
+gemini-3.5-flash-lite". **Open as email draft** → To / Subject / Body ready. The run appears in the sidebar under
+Composer: open it, then open its **Privacy report**: "0 unmasked values sent to the cloud", counts, timeline, JSON export.
 
-Risk lands above 70: **Send masked** is disabled with the reason ("could identify someone even when masked").
-Click **Keep on device**: Gemini Nano answers with Wi-Fi off. Teal **On device** badge.
+## 1:45 – 2:10 High risk stays on device
+New prompt with `/hr`:
+> /hr Jordan Ellis is off after knee surgery; draft a note to his team.
 
-## 1:40 – 2:20 Scenario 3: team policy
-Team policy page (admin): add "Project Falcon" as CODENAME, move the threshold, **Publish policy**.
-Note "Counts only, prompt text never stored." As a member, prompt "Status update on Project Falcon for the board"
-→ masked as `[CODENAME_1]`. Back on the admin page, the counters went up.
+HR rules keep health details on the device: the route says On-device only, copying is off, **Answer on device** uses
+Gemini Nano (turn Wi-Fi off to show it). Report: nothing left the device.
 
-## 2:20 – 2:50 Extension on chatgpt.com
-Popup: protection on, Gemini Nano ready, today's counts, per-site toggles, policy name + sync time.
-On chatgpt.com paste scenario 1 and press Enter: "maskr · N items found" panel → **Send masked** →
-ChatGPT receives tokens; its reply has the real names restored in teal in place.
+## 2:10 – 2:35 Documents
+Documents → choose `memo.docx` → review items → **Download masked file**. Open it: same layout, names replaced with
+`[PERSON_1]`. Restore section: masked file + `.maskr-map.json` → original back.
+
+## 2:35 – 2:50 Rules and team policy
+Rules: presets, HR's "always keep on device". Team policy (admin): add a codename, publish; "stricter wins".
 
 ## 2:50 – 3:00 Close
-"Firebase AI Logic hybrid inference: on-device only for anything raw, cloud only for masked text.
-Redact on-device. Reason in the cloud. Restore locally."
+"Firebase AI Logic hybrid inference: on-device only for anything raw, cloud only for masked text. Redact on-device.
+Reason in the cloud. Restore locally."

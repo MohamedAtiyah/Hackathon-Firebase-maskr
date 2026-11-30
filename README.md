@@ -40,11 +40,38 @@ flowchart LR
 ## Repo layout
 
 ```
-packages/core      detection patterns, Nano prompt + JSON validation, router, vault, mask/restore, i18n (Vitest tests)
-apps/web           React website: landing, workspace, team policy admin
+packages/core      detection patterns, Nano prompt + JSON validation, router, vault, mask/restore, rule profiles,
+                   DOCX masking, i18n (Vitest tests)
+packages/ui        design tokens (light/dark, Inter, radii, semantic colours) shared by the workspace and the extension
+apps/web           React workspace: landing, composer, reports, documents, rules, team policy, settings, /privacy
 apps/extension     Chrome MV3 extension: popup, offscreen document (Firebase + Nano), content script
-docs/              demo script
+docs/              demo script, Devpost text
 ```
+
+## Workspace
+
+A Notion-style app: sidebar with nested pages, breadcrumb, an 880 px reading column, light and dark themes. No sign-in
+needed: guest mode keeps everything on the device. Routes are hash routes (`#/composer`, `#/composer/:id`, `#/reports`,
+`#/reports/:id`, `#/documents`, `#/rules`, `#/rules/:id`, `#/team`, `#/settings`, `#/privacy`).
+
+- **Composer** (write → review → ask → restore). Pick a rule profile or start with `/pm`, `/email`, `/hr`. Review shows the
+  highlighted items, risk score with the reason and the route. Ask Gemini (masked, cloud) or Gemini Nano (on device when
+  the risk or a forced type says so), or copy the masked text and paste another AI's reply. Restore swaps the tokens back
+  with local code; unknown tokens stay visible with a warning. Then copy, open as an email draft (editable To / Subject /
+  Body, then `mailto:`), or download .txt / .md.
+- **History**: every run is a sidebar page holding the masked prompt and masked reply only (IndexedDB). Real values are in
+  this tab's `sessionStorage` vault; reopen a session in another tab and it says "Restore unavailable: vault cleared".
+- **Reports**: one privacy report per session (route, model, risk, counts by type, timeline, "0 unmasked values sent to
+  the cloud", computed from the exact text that was sent) with JSON and print-to-PDF export (no text in either), plus a
+  weekly overview.
+- **Rules**: presets Project management (`/pm`, threshold 75, masks Project Falcon), Email (`/email`, 70) and HR (`/hr`,
+  50, health and IDs always on device), plus your own (duplicate, edit, delete; synced to `users/{uid}/profiles` when
+  signed in). **Stricter wins**: a profile can add types and terms or lower the threshold, never loosen the team policy
+  (`applyProfile()` in [`profiles.ts`](packages/core/src/profiles.ts)).
+- **Documents**: .docx, .txt, .md, .csv masked in the browser, nothing uploaded. DOCX keeps layout and run formatting
+  even when Word split a name across runs ([`docs.ts`](packages/core/src/docs.ts)). You get the masked file and a
+  `.maskr-map.json` (holds the real values, keep it private) that restores the file later.
+- **Team policy** (admins): threshold, entity types, always-on-device types, custom terms, banner, weekly counts.
 
 ## Workflow (extension)
 
@@ -89,19 +116,20 @@ Client SDKs can't publish Remote Config templates. So Remote Config holds projec
 **Publish policy** button writes `teams/{teamId}/policy/current` in Firestore, which clients read as an override.
 Only admins can write it (see rules).
 
-## Privacy invariants (tested in `packages/core/test`)
+## Privacy invariants (tested in `packages/core/test` and the extension e2e)
 1. Detection and scoring use `ONLY_ON_DEVICE`; `detect()` also throws if the response didn't come from the device.
-2. No Nano → "Patterns only" warning, regex/team-term masking, and a high-risk or Device-only prompt is refused rather than sent.
-3. The vault (token → value) lives in React state / memory only.
-4. Firestore gets counters keyed by entity type. Rules allow increment-only numeric fields and `unmasked` must stay 0.
+2. No Nano → "Patterns only" warning, regex/team-term masking, and a high-risk, forced or Device-only prompt is refused rather than sent.
+3. The vault (token → value) lives in memory (extension tab) or `sessionStorage` (workspace tab), never in Firestore, logs or URLs. Settings → Clear vault and the popup's Clear vault empty it.
+4. Firestore gets counters keyed by entity type and per-session metadata (route, risk, counts, model). Rules allow only listed keys, increment-only numbers, and `unmasked` must stay 0. History text is local and masked.
 5. A review step with highlighted items, toggles and "add item" comes before every send. `assertMasked()` blocks a send if an enabled value survived.
+6. Restore is deterministic local code, never a model call.
 
 ## Setup
 
 1. Create a Firebase project. Add a Web app; copy its config into `.env` (`cp .env.example .env`).
 2. **AI Logic**: Firebase console → AI Logic → Get started → **Gemini Developer API** (no billing).
 3. **Auth**: enable the Google provider. Add `localhost` to authorized domains.
-4. **Firestore**: create a database, then `npx firebase-tools deploy --only firestore:rules`.
+4. **Firestore**: create a database, then `npx firebase-tools deploy --only firestore:rules` (redeploy after pulling: the rules now cover `users/{uid}`).
 5. **Remote Config** (optional): add the five keys above; the code has the same defaults.
 6. **App Check**: register the web app with a reCAPTCHA Enterprise key (`VITE_RECAPTCHA_ENTERPRISE_KEY`) and enforce
    it for AI Logic. For localhost, set `VITE_APPCHECK_DEBUG_TOKEN=true`, open the app, copy the
@@ -120,7 +148,8 @@ Only admins can write it (see rules).
 4. Sign-in (optional; needed for team policy from Firestore and team counters): in Google Cloud console → Credentials,
    create an OAuth client of type **Chrome extension** with the extension's ID, put it in `VITE_EXT_OAUTH_CLIENT_ID`,
    rebuild. Without sign-in the extension uses Remote Config defaults and keeps counts locally.
-5. Open chatgpt.com, paste a prompt with private details, press Enter.
+5. Open chatgpt.com, paste a prompt with private details. Start it with `/pm`, `/email` or `/hr` to switch rules, or pick
+   them in the panel ("Remember for this site") or the popup.
 
 ### Tests
 - `npm test`: core unit tests plus the extension's submit-guard tests (privacy invariant #1 against a fake editor).
@@ -151,9 +180,11 @@ Only admins can write it (see rules).
 The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); everyone after joins as a member.
 
 ## Demo scenarios (invented data)
-1. **HR warning → cloud**: "Draft a formal warning for Jordan Ellis (ID EMP-48213, salary $72,400). He missed 6 shifts while recovering from knee surgery. His manager Priya Shah wants it fair but firm."
-2. **Case file → on device**: "Summarize this case file: Ana Torres, passport X4419027, left Santa Rosa in March 2025 after threats from a local group…" (turn Wi-Fi off: still answered by Nano).
-3. **Team policy**: admin adds "Project Falcon" as CODENAME → a member's prompt masks it as `[CODENAME_1]`; counters go up.
+1. **HR letter, workspace**: composer → "Use the HR example" → review → Ask Gemini → Restore → Open as email draft with the real name, ID and salary.
+2. **`/pm` on ChatGPT**: paste "/pm Plan the Project Falcon launch with Jordan Ellis." → Project Falcon and the name are masked, the trigger is stripped (e2e test).
+3. **DOCX memo**: Documents → upload a memo → masked .docx keeps its formatting → restore it with the map.
+4. **High-risk health text**: "/hr Jordan Ellis is off after knee surgery…" → forced on device, the report says 0 sent to the cloud.
+5. **Team policy**: admin adds a codename or an always-on-device type → members get it on their next load.
 
 ## Known limits
 - Arabic gets the interface and pattern detection only: Chrome's on-device model supports en, es, ja, de, fr.
@@ -166,14 +197,19 @@ The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); eve
 - The team is an open demo team: any signed-in user can join `demo` as a member.
 
 ## Stubs and not yet verified
-- Not yet run against a live Firebase project: the code builds and the core tests pass, and the web UI was checked in
-  patterns-only mode, but Nano detection, cloud answers, Firestore rules and Remote Config need a real project.
-- The extension was tested end to end against a real ProseMirror editor, but chatgpt.com itself leaked in an earlier
-  build (fixed by the paste-hold design above; needs re-confirming on the live site). The after-send check is the
-  backstop that reports a leak if the live site behaves differently.
+- **PDF masking** is not built (neither redact-in-place nor text-only copy). The Documents page says so. No OCR.
+- **Remote Config publishing from the admin page** needs a Cloud Function (Admin SDK), which needs the paid Blaze plan;
+  not done. Policy is published as the Firestore override above; Remote Config holds defaults only. Admins are the
+  team doc's `admins` list, not a custom claim.
+- **Extension profiles** are the three presets; custom profiles made in the workspace don't reach the extension yet
+  (no `externally_connectable` bridge). "Open workspace" opens a new composer, not the current page's text.
+- **Not measured**: Lighthouse and axe scores, Core Web Vitals. No ESLint/Prettier config, no PWA manifest or service
+  worker, no CSP/Hosting headers (the app isn't deployed to Hosting: the App Check debug token in `.env` would be built
+  into the bundle). Document masking runs on the main thread, not a Web Worker. No ⌘K palette or right-hand details panel.
+- Verified on real chatgpt.com: Send masked sends placeholders only (build `04de6bd`). Not re-checked on the live site
+  after the rules picker was added (the e2e suite passes). Gemini, Claude and Gmail selectors are best-effort.
 - Typed and pasted text is in the site's editor before you press Send masked; it is never *sent* raw, but the page can read it.
 - Patterns-only risk is a heuristic: the HR demo scores 80 without Nano (health detail), so it stays on device.
-- No Cloud Function: policy publishing is the Firestore override described above.
 
 ## License
 Apache 2.0, see [LICENSE](LICENSE).
