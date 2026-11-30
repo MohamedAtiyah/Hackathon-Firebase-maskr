@@ -1,6 +1,7 @@
 import { assertMasked, mask, restoreParts, type Part, type Vault } from './mask';
 import type { Detection } from './nano';
 import { dedupe, detectNames, detectPatterns, dropCovered } from './patterns';
+import { isForced } from './profiles';
 import { decideRoute, heuristicRisk, type RouteDecision } from './router';
 import { ENTITY_TYPES, type Entity, type InferenceSourceLabel, type Policy, type UserMode } from './types';
 
@@ -65,7 +66,7 @@ export async function run(
   mode: UserMode,
   engine: Engine,
 ): Promise<RunResult> {
-  const decision = decideRoute(analysis.risk, policy.risk_threshold, mode);
+  const decision = decideRoute(analysis.risk, policy.risk_threshold, mode, isForced(entities, policy));
   if (decision.route === 'device') {
     if ((await engine.nanoStatus().catch(() => 'unavailable')) !== 'available') {
       return { decision, cloudSaw: null, vault: {}, answer: null, parts: [], restoredCount: 0, error: 'nano_unavailable' };

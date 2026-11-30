@@ -1,0 +1,36 @@
+/* Maskr design tokens, shared by the workspace and the extension. One family (Inter), no square corners. */
+:root, :host {
+  color-scheme: light dark;
+  --font: 'Inter Variable', Inter, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --bg: light-dark(#ffffff, #14122c);
+  --sidebar: light-dark(#f7f7f5, #1a1736);
+  --surface: light-dark(#ffffff, #1f1b3d);
+  --surface-2: light-dark(#f7f7f5, #2a2550);
+  --hover: light-dark(#efefed, #2a2550);
+  --border: light-dark(#e7e5e4, #36306a);
+  --text: light-dark(#1f1d2b, #f4f2ff);
+  --muted: light-dark(#6b6a7b, #a9a5c9);
+
+  --primary: #7c6cf0;
+  --primary-text: light-dark(#5b4bd6, #a9a1f5);
+  --lavender: #a9a1f5;
+  --chip: light-dark(#ece9ff, #3a3175);
+  --device: #5cc8b8;
+  --device-text: light-dark(#17786b, #5cc8b8);
+  --cloud: #e8907a;
+  --cloud-text: light-dark(#b0472d, #e8907a);
+  --warning: #f2c26b;
+  --warning-text: light-dark(#8a5a00, #f2c26b);
+  --danger: #e5484d;
+  --danger-text: light-dark(#c62a2f, #ff8589);
+
+  --r-ctl: 8px; --r-card: 12px; --r-lg: 16px; --r-pill: 999px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  --shadow: 0 8px 24px rgb(20 18 44 / .12);
+  --ease: 160ms ease-out;
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+@media (prefers-reduced-motion: reduce) { :root { --ease: 0ms; } }

@@ -43,5 +43,17 @@ service cloud.firestore {
         allow create, update: if isMember(teamId) && incrementOnly();
       }
     }
+
+    // Each user's own data: counts/metadata and rule profiles. Key allowlists keep text out.
+    match /users/{uid}/sessions/{id} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['kind','createdAt','profileId','route','riskScore','countsByType','sentToCloudCount','leakFlag','model','updatedAt']);
+    }
+    match /users/{uid}/profiles/{id} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['id','name','icon','color','entities','customTerms','threshold','forcedOnDevice','banner','trigger']);
+    }
   }
 }

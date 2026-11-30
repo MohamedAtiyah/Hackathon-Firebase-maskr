@@ -5,3 +5,5 @@ export * from './router';
 export * from './nano';
 export * from './pipeline';
 export * from './i18n';
+export * from './profiles';
+export * from './docs';

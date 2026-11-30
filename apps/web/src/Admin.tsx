@@ -1,8 +1,11 @@
-import { ENTITY_TYPES, t, type EntityType, type Policy } from '@maskr/core';
+import { ENTITY_TYPES, t, type EntityType } from '@maskr/core';
 import { publishPolicy, TEAM_ID } from '@maskr/core/firebase';
 import { doc, getDoc } from 'firebase/firestore';
+import { ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useApp } from './ctx';
 import { db } from './fb';
+import { PageHead, TypeChip } from './ui';
 
 function useWeekStats() {
   const [s, setS] = useState({ masked: 0, keptOnDevice: 0, unmasked: 0 });
@@ -17,7 +20,8 @@ function useWeekStats() {
   return s;
 }
 
-export function Admin({ policy, onPublished }: { policy: Policy; onPublished: (p: Policy) => void }) {
+export function Admin() {
+  const { team: policy, setTeam: onPublished } = useApp();
   const stats = useWeekStats();
   const [draft, setDraft] = useState(policy);
   const [term, setTerm] = useState('');
@@ -41,8 +45,8 @@ export function Admin({ policy, onPublished }: { policy: Policy; onPublished: (p
   }
 
   return (
-    <div className="section stack">
-      <h1 style={{ margin: 0 }}>{t('admin.title')}</h1>
+    <div className="page">
+      <PageHead icon={<ShieldCheck size={20} />} title={t('admin.title')} sub="Beats personal rules where they conflict. Everyone gets it on their next load." />
       <div className="grid4">
         <div className="card"><div className="muted">{t('admin.maskedWeek')}</div><div className="stat">{stats.masked}</div></div>
         <div className="card"><div className="muted">{t('admin.keptWeek')}</div><div className="stat" style={{ color: 'var(--device)' }}>{stats.keptOnDevice}</div></div>
@@ -59,7 +63,7 @@ export function Admin({ policy, onPublished }: { policy: Policy; onPublished: (p
         ))}
         <div className="row">
           <input aria-label="Term" placeholder="Project Falcon" value={term} onChange={(e) => setTerm(e.target.value)} />
-          <select aria-label="Type" value={termType} onChange={(e) => setTermType(e.target.value as EntityType)} style={{ background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 10, padding: 8 }}>
+          <select aria-label="Type" value={termType} onChange={(e) => setTermType(e.target.value as EntityType)} >
             {ENTITY_TYPES.map((x) => <option key={x}>{x}</option>)}
           </select>
           <button disabled={!term.trim()} onClick={() => { setDraft((d) => ({ ...d, custom_terms: [...d.custom_terms.filter((x) => x.term !== term.trim()), { term: term.trim(), type: termType }] })); setTerm(''); }}>{t('admin.addTerm')}</button>
@@ -75,6 +79,21 @@ export function Admin({ policy, onPublished }: { policy: Policy; onPublished: (p
             </label>
           ))}
         </div>
+      </div>
+
+      <div className="card stack">
+        <strong>Always keep on device</strong>
+        <div className="row">
+          {ENTITY_TYPES.map((ty) => (
+            <label key={ty}>
+              <input type="checkbox" checked={draft.forced_on_device_types?.includes(ty) ?? false}
+                onChange={() => setDraft((d) => { const f = d.forced_on_device_types ?? []; return { ...d, forced_on_device_types: f.includes(ty) ? f.filter((x) => x !== ty) : [...f, ty] }; })} />
+              <TypeChip type={ty} />
+            </label>
+          ))}
+        </div>
+        <label style={{ flexDirection: 'column', alignItems: 'start' }}><strong>Banner for everyone</strong>
+          <input value={draft.banner ?? ''} placeholder="Client names are confidential." onChange={(e) => setDraft((d) => ({ ...d, banner: e.target.value }))} style={{ inlineSize: '100%' }} /></label>
       </div>
 
       <div className="card stack">
