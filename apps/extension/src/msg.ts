@@ -2,7 +2,8 @@ import type { Analysis, Answer, NanoStatus, Policy } from '@maskr/core';
 
 /** Messages to the background worker (from content script and popup). */
 export type Req =
-  | { kind: 'analyze'; text: string }
+  /** `policy`: team policy merged with the active rule profile, from the content script. */
+  | { kind: 'analyze'; text: string; policy?: Policy }
   | { kind: 'answerLocal'; text: string }
   | { kind: 'status' }
   | { kind: 'stats'; delta: Record<string, number> }

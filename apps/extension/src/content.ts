@@ -1,5 +1,6 @@
+import tokensCss from '@maskr/ui/tokens.css?inline';
 import {
-  decideRoute, dedupe, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, restoreParts, riskLevel, statsDelta, t, TOKEN_RE,
+  applyProfile, decideRoute, dedupe, isForced, parseTrigger, PRESET_PROFILES, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, restoreParts, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
 import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
@@ -11,6 +12,12 @@ const SITE = SITES[HOST];
 /** token -> real value for this tab. Memory only: gone when the tab closes. */
 let vault: Vault = {};
 let policy: Policy = DEFAULT_POLICY;
+let team: Policy = DEFAULT_POLICY;
+/** Rule profile: a trigger or the panel picker sets it for this tab; otherwise the site's or the popup's default. */
+let tabProfile: string | null = null;
+let defaultProfile: string | null = null;
+const activeProfile = () => PRESET_PROFILES.find((p) => p.id === (tabProfile ?? defaultProfile)) ?? null;
+const applyRules = () => (policy = applyProfile(team, activeProfile()));
 /** True only while Maskr itself clicks Send, synchronously inside submit(). */
 let bypass = false;
 let enabled = false;
@@ -40,8 +47,14 @@ function send<T>(msg: Req, ms = 15000): Promise<T> {
 async function refresh() {
   enabled = siteOn(await getSettings(), HOST);
   const st = await send<StatusRes | { error: string }>({ kind: 'status' }).catch(() => null);
-  if (st && !('error' in st)) policy = st.policy;
+  if (st && !('error' in st)) team = st.policy;
+  const { profileId, siteProfiles } = await chrome.storage.sync.get(['profileId', 'siteProfiles']);
+  defaultProfile = (siteProfiles as Record<string, string> | undefined)?.[HOST] ?? (profileId as string | undefined) ?? null;
+  applyRules();
 }
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.kind === 'clearVault') { vault = {}; log('vault cleared'); }
+});
 chrome.storage.onChanged.addListener(refresh);
 
 // ---------- prompt box ----------
@@ -125,7 +138,7 @@ function editorFor(el: HTMLElement): Editor {
 const settle = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 300))));
 
 async function analyze(text: string): Promise<Analysis> {
-  const res = await send<Analysis | { error: string }>({ kind: 'analyze', text }).catch((e) => ({ error: String(e) }));
+  const res = await send<Analysis | { error: string }>({ kind: 'analyze', text, policy }).catch((e) => ({ error: String(e) }));
   if (!('error' in res)) {
     log(`analyze: ${res.detector}, ${res.entities.length} items [${res.entities.map((e) => e.type)}], risk ${res.risk}`);
     return res;
@@ -162,10 +175,12 @@ async function review(el: HTMLElement) {
   reviewing = true;
   chip(t('composer.analyzing'));
   const text = readText(el);
-  const analysis = await analyze(text);
+  const trig = useTrigger(text);
+  const analysis = await analyze(trig.text);
   // Placeholders Maskr already put there aren't new private items.
   analysis.entities = analysis.entities.filter((e) => !TOKEN_ONLY.test(e.value));
-  if (!analysis.entities.length && decideRoute(analysis.risk, policy.risk_threshold).route === 'cloud') {
+  // A trigger must be stripped, so the box always goes through the panel.
+  if (!trig.profile && !analysis.entities.length && route(analysis).route === 'cloud') {
     const result = SITE.send ? await guardedSubmit(editorFor(el), text, [], policy.custom_terms, settle) : 'mismatch';
     log(`clean prompt: ${result}`);
     if (result === 'sent') return done();
@@ -174,6 +189,14 @@ async function review(el: HTMLElement) {
 }
 
 const TOKEN_ONLY = /^\[[A-Z]+_\d+\]$/;
+const route = (a: Analysis) => decideRoute(a.risk, policy.risk_threshold, 'auto', isForced(a.entities, policy));
+
+/** "/pm …" switches this tab to that profile. Returns the text without the trigger. */
+function useTrigger(text: string) {
+  const trig = parseTrigger(text);
+  if (trig.profile) { tabProfile = trig.profile.id; applyRules(); log(`rules: ${trig.profile.name} (trigger)`); }
+  return trig;
+}
 
 function done() {
   reviewing = false;
@@ -231,9 +254,10 @@ window.addEventListener('paste', (e) => {
 
 async function reviewPaste(el: HTMLElement) {
   const text = readText(el);
-  const a = await analyze(text);
+  const trig = useTrigger(text);
+  const a = await analyze(trig.text);
   a.entities = a.entities.filter((e) => !TOKEN_ONLY.test(e.value));
-  if (!a.entities.length && decideRoute(a.risk, policy.risk_threshold).route === 'cloud') return done();
+  if (!trig.profile && !a.entities.length && route(a).route === 'cloud') return done();
   openPanel(el, text, a);
 }
 
@@ -241,24 +265,28 @@ async function reviewPaste(el: HTMLElement) {
 const root = document.createElement('maskr-root');
 // Closed so the site's scripts can't read real values in the panel; the e2e build opens it for Playwright.
 const shadow = root.attachShadow({ mode: import.meta.env.VITE_E2E ? 'open' : 'closed' });
-shadow.innerHTML = `<style>
+shadow.innerHTML = `<style>${tokensCss}
 :host { all: initial; }
-* { box-sizing: border-box; font: 13px/1.45 Inter, system-ui, sans-serif; color: #f4f2ff; }
-.chip, .panel { position: fixed; inset-inline-end: 20px; z-index: 2147483647; background: #1f1b3d; border: 1px solid #36306a; border-radius: 16px; box-shadow: 0 8px 32px rgb(0 0 0 / .4); }
-.chip { inset-block-end: 96px; padding: 6px 12px; border-radius: 999px; cursor: pointer; color: #a9a1f5; }
+* { box-sizing: border-box; font: 13px/1.45 var(--font); color: var(--text); }
+.chip, .panel { position: fixed; inset-inline-end: 20px; z-index: 2147483647; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+.chip { inset-block-end: 96px; padding: 6px 14px; border-radius: var(--r-pill); cursor: pointer; color: var(--primary-text); font-weight: 500; }
 /* Top-anchored so no panel button lands where the chip was clicked. */
-.panel { inset-block-start: 72px; inline-size: 380px; max-block-size: 75vh; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.panel { inset-block-start: 72px; inline-size: 400px; max-block-size: 78vh; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .spacer { flex: 1; }
-.badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid; }
-.device { color: #5cc8b8; } .cloud { color: #e8907a; } .warn { color: #f2c26b; border: 1px solid #f2c26b; border-radius: 10px; padding: 8px; }
-.item { display: grid; grid-template-columns: auto auto 1fr auto; gap: 6px; align-items: center; border-block-end: 1px solid #36306a; padding-block: 4px; }
-.token { color: #a9a1f5; background: #3a3175; border-radius: 6px; padding-inline: 4px; font-family: ui-monospace, monospace; }
-.muted { color: #a9a5c9; } .dim { color: #6f6a99; font-size: 11px; }
-mark { background: #3a3175; color: #a9a1f5; border-radius: 4px; padding-inline: 2px; }
-.preview { white-space: pre-wrap; background: #14122c; border: 1px dashed #36306a; border-radius: 12px; padding: 8px; max-block-size: 160px; overflow: auto; }
-button { cursor: pointer; border-radius: 10px; border: 1px solid #36306a; background: #2a2550; padding: 6px 12px; }
-button.primary { background: #7c6cf0; border-color: #7c6cf0; } button:disabled { opacity: .45; cursor: not-allowed; }
-input, select { background: #14122c; border: 1px solid #36306a; border-radius: 8px; padding: 4px 6px; }
+.badge { font-size: 11px; font-weight: 500; padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--surface-2); }
+.badge.device, .device { color: var(--device-text); } .badge.cloud, .cloud { color: var(--cloud-text); }
+.badge.warn { color: var(--warning-text); }
+.warn { color: var(--warning-text); background: color-mix(in srgb, var(--warning) 12%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 50%, transparent); border-radius: var(--r-card); padding: 8px; }
+.item { display: grid; grid-template-columns: auto auto 1fr auto; gap: 6px; align-items: center; border-block-end: 1px solid var(--border); padding-block: 4px; }
+.token { color: var(--primary-text); background: var(--chip); border-radius: 6px; padding-inline: 4px; font-family: var(--mono); font-size: 11px; }
+.muted { color: var(--muted); } .dim { color: var(--muted); font-size: 11px; }
+mark { background: var(--chip); color: var(--primary-text); border-radius: 4px; padding-inline: 2px; }
+.preview { white-space: pre-wrap; background: var(--surface-2); border-radius: var(--r-card); padding: 8px; max-block-size: 160px; overflow: auto; }
+button { cursor: pointer; border-radius: var(--r-ctl); border: 1px solid var(--border); background: var(--surface); padding: 6px 12px; font-weight: 500; min-block-size: 28px; }
+button:hover:not(:disabled) { background: var(--hover); }
+button.primary { background: var(--primary); border-color: var(--primary); color: #fff; } button:disabled { opacity: .45; cursor: not-allowed; }
+input, select { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl); padding: 4px 8px; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .answer { white-space: pre-wrap; }
 </style><div id="ui"></div>`;
 const ui = shadow.getElementById('ui')!;
@@ -283,16 +311,19 @@ function highlighted(text: string, entities: Entity[]) {
 /** `text` is the whole box as written. Nothing in it changes until "Send masked". */
 function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
   reviewing = true;
+  // `text` is the box as written (compared before sending); `body` is what gets masked, without a rules trigger.
+  const body = parseTrigger(text).text;
   let sending = false;
   let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
   // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
   const openedAt = performance.now();
   const deliberate = (fn: () => void) => () => { if (performance.now() - openedAt > 400) fn(); };
-  const decision = decideRoute(analysis.risk, policy.risk_threshold);
+  const decision = route(analysis);
+  const profile = activeProfile();
   const level = riskLevel(analysis.risk, policy.risk_threshold);
 
   const render = (answer?: Node) => {
-    const { masked } = mask(text, entities, vault);
+    const { masked } = mask(body, entities, vault);
     const items = entities.map((e, i) => h('label', { className: 'item' },
       h('input', { type: 'checkbox', checked: e.enabled, onchange: () => { entities[i] = { ...e, enabled: !e.enabled }; render(); } }),
       h('span', { className: 'token', textContent: e.type }),
@@ -303,27 +334,30 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
     const addType = h('select', { ariaLabel: 'Type' }, ...ENTITY_TYPES.map((x) => h('option', { textContent: x }))) as HTMLSelectElement;
     const add = () => {
       const v = addInput.value.trim();
-      if (v && text.includes(v)) { entities = [...entities.filter((x) => x.value !== v), { type: addType.value as EntityType, value: v, source: 'manual', enabled: true }]; render(); }
+      if (v && body.includes(v)) { entities = [...entities.filter((x) => x.value !== v), { type: addType.value as EntityType, value: v, source: 'manual', enabled: true }]; render(); }
     };
     ui.replaceChildren(h('div', { className: 'panel', role: 'dialog', ariaLabel: t('review.title') },
       h('div', { className: 'row' },
         h('b', { textContent: t('review.items', { n: entities.filter((e) => e.enabled).length }) }),
+        h('span', { className: `badge ${decision.route}`, textContent: decision.route === 'cloud' ? 'Cloud OK' : 'On-device only' }),
         h('span', { className: `badge ${level === 'high' ? 'cloud' : level === 'medium' ? 'warn' : 'device'}`, textContent: `${t(`risk.${level}`)} · ${analysis.risk}` }),
         h('span', { className: 'spacer' }),
         h('button', { textContent: '×', ariaLabel: 'Close', onclick: done }),
       ),
+      rulesPicker(el, text, profile),
+      policy.banner || profile?.banner ? h('div', { className: 'warn', textContent: policy.banner || profile!.banner! }) : null,
       analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
       h('div', {}, ...items),
       h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
       h('div', { className: 'muted', textContent: t('review.youWrote') }),
-      h('div', { className: 'preview original' }, ...highlighted(text, entities)),
+      h('div', { className: 'preview original' }, ...highlighted(body, entities)),
       h('div', { className: 'muted', textContent: t('review.cloudSees') }),
       h('div', { className: 'preview', textContent: masked }),
       h('div', { className: 'row' },
         h('span', { className: 'spacer' }),
         h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: deliberate(keepLocal) }),
-        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t('route.reason.above_threshold', { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
+        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
       ),
       answer ?? null,
     ));
@@ -334,7 +368,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
       // The box changed after the check (typing, draft restore): check again rather than mask stale text.
       return review(el);
     }
-    const res = mask(text, entities, vault);
+    const res = mask(body, entities, vault);
     const left = leaks(res.masked, entities, policy.custom_terms);
     if (left.length) {
       // Something the review didn't list would leave: add it as an item and let the user decide.
@@ -367,13 +401,35 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
 
   async function keepLocal() {
     render(h('div', { className: 'muted', textContent: '…' }));
-    const res = await send<AnswerRes>({ kind: 'answerLocal', text });
+    const res = await send<AnswerRes>({ kind: 'answerLocal', text: body });
     if ('error' in res) return render(h('div', { className: 'warn', textContent: t('error.nanoUnavailable') }));
     send({ kind: 'stats', delta: statsDelta(entities, 'device') }).catch(log);
     render(h('div', {}, h('span', { className: 'badge device', textContent: `● ${t('badge.device')}` }), h('div', { className: 'answer', textContent: res.text })));
   }
 
   render();
+}
+
+/** Rules picker in the panel. Changing it checks the box again with the new rules; it never sends. */
+function rulesPicker(el: HTMLElement, text: string, current: ReturnType<typeof activeProfile>) {
+  const sel = h('select', { ariaLabel: 'Rules' },
+    h('option', { value: '', textContent: 'Team rules only' }),
+    ...PRESET_PROFILES.map((p) => h('option', { value: p.id, textContent: `${p.name} (${p.trigger})`, selected: p.id === current?.id })),
+  ) as HTMLSelectElement;
+  const remember = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  sel.onchange = async () => {
+    tabProfile = sel.value || null;
+    if (remember.checked) {
+      const { siteProfiles = {} } = await chrome.storage.sync.get('siteProfiles');
+      await chrome.storage.sync.set({ siteProfiles: { ...(siteProfiles as object), [HOST]: sel.value } });
+    }
+    applyRules();
+    const a = await analyze(parseTrigger(text).text);
+    a.entities = a.entities.filter((e) => !TOKEN_ONLY.test(e.value));
+    openPanel(el, text, a);
+  };
+  return h('div', { className: 'row' }, h('span', { className: 'muted', textContent: 'Rules' }), sel,
+    h('label', { className: 'muted' }, remember, 'Remember for this site'));
 }
 
 function showUnsafe(asChip = true): Node {

@@ -82,6 +82,22 @@ async function shadowClick(page: Page, label: string) {
 }
 
 describe('extension on a real ProseMirror composer', () => {
+  it('/pm switches to Project management rules: Project Falcon is masked and the trigger is stripped', async () => {
+    const page = await openChat();
+    await paste(page, '/pm Plan the Project Falcon launch with Jordan Ellis.');
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
+    expect(await page.getByRole('combobox', { name: 'Rules' }).inputValue()).toBe('pm');
+    await page.waitForTimeout(500);
+    await shadowClick(page, 'Send masked');
+    await page.waitForFunction(() => (window as any).sent.length > 0, null, { timeout: 10_000 });
+    const [out] = await sent(page);
+    expect(out).not.toContain('Project Falcon');
+    expect(out).not.toContain('Jordan Ellis');
+    expect(out).not.toContain('/pm');
+    expect(out).toContain('[CODENAME_1]');
+    await page.close();
+  }, 60_000);
+
   it('first paste on a fresh page is caught; the text stays as written and nothing is sent', async () => {
     const page = await openChat();
     await paste(page, HR);

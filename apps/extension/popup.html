@@ -2,13 +2,15 @@
 <html lang="en" dir="ltr">
 <head><meta charset="UTF-8" /><title>maskr</title><link rel="stylesheet" href="/src/popup.css" /></head>
 <body>
-  <header><img src="/logo.svg" width="22" height="22" alt="" /><b>maskr</b><span class="spacer"></span>
+  <header><img src="/logo.svg" width="20" height="20" alt="" /><b>maskr</b><span class="spacer"></span>
     <label class="switch"><input type="checkbox" id="protection" /> <span data-i18n="popup.protection"></span></label></header>
   <section id="nano"></section>
+  <section><label class="muted" for="profile">Rules</label><select id="profile"></select><div id="banner" class="warn" hidden></div></section>
   <section><div class="muted" data-i18n="popup.today"></div><div id="today" class="row"></div></section>
   <section><div class="muted" data-i18n="popup.sites"></div><div id="sites"></div></section>
   <section><div class="muted" data-i18n="popup.policy"></div><div id="policy"></div><div id="user"></div></section>
-  <button id="open" class="primary" data-i18n="popup.open"></button>
+  <div class="actions"><button id="clear">Clear vault</button><button id="open" class="primary" data-i18n="popup.open"></button></div>
+  <footer id="build" class="dim"></footer>
   <script type="module" src="/src/popup.ts"></script>
 </body>
 </html>
