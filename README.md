@@ -124,6 +124,13 @@ Only admins can write it (see rules).
 5. A review step with highlighted items, toggles and "add item" comes before every send. `assertMasked()` blocks a send if an enabled value survived.
 6. Restore is deterministic local code, never a model call.
 
+## Live demo
+
+**https://mohamedatiyah.github.io/Hackathon-Firebase-maskr/** (GitHub Pages, `gh-pages` branch, built with
+`npm run build:pages`). Guest mode, no sign-in needed. The public build leaves out the App Check debug token, so:
+pattern masking, Gemini Nano detection and on-device answers, history, reports, rules and documents work; cloud
+answers need App Check (reCAPTCHA Enterprise key) and sign-in needs the github.io domain authorised in Firebase Auth.
+
 ## Setup
 
 1. Create a Firebase project. Add a Web app; copy its config into `.env` (`cp .env.example .env`).

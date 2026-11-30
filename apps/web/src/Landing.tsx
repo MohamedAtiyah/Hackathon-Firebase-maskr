@@ -2,8 +2,6 @@ import { t } from '@maskr/core';
 import { Logo, Tokens } from './ui';
 
 const REPO = 'https://github.com/MohamedAtiyah/Hackathon-Firebase-maskr';
-// Set VITE_DEMO_VIDEO_ID to the YouTube video id once the demo is uploaded.
-const VIDEO = import.meta.env.VITE_DEMO_VIDEO_ID as string | undefined;
 
 const Nav = () => (
   <header className="landing-nav">
@@ -37,7 +35,10 @@ export function Landing() {
         <section className="section">
           <h2>Demo</h2>
           <div className="video">
-            {VIDEO ? <iframe src={`https://www.youtube-nocookie.com/embed/${VIDEO}`} title="Maskr demo video" allowFullScreen loading="lazy" /> : <span>3-minute demo video</span>}
+            <video controls playsInline preload="metadata" poster={`${import.meta.env.BASE_URL}demo-poster.jpg`}>
+              <source src={`${import.meta.env.BASE_URL}demo.mp4`} type="video/mp4" />
+              Your browser does not support HTML video.
+            </video>
           </div>
         </section>
         <section className="section">

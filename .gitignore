@@ -9,3 +9,4 @@ dist/
 service-account*.json
 .claude/
 dist-e2e/
+brag-output/
