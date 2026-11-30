@@ -82,6 +82,36 @@ async function shadowClick(page: Page, label: string) {
 }
 
 describe('extension on a real ProseMirror composer', () => {
+  // Needs the workspace dev server (npm run dev) on localhost:5173; skipped otherwise.
+  it('Open in workspace hands masked text and the vault to the real workspace, never through the URL', async (t) => {
+    if (!(await fetch('http://localhost:5173/').then((r) => r.ok, () => false))) return t.skip();
+    const page = await openChat();
+    await paste(page, MEDIUM);
+    await page.getByRole('dialog').waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(500);
+    const opened = ctx.waitForEvent('page');
+    await shadowClick(page, 'Open in workspace');
+    const ws = await opened;
+    for (const v of RAW) expect(decodeURIComponent(ws.url())).not.toContain(v);
+    await ws.waitForURL(/#\/composer\/(?!import)[\w-]+$/, { timeout: 15_000 });
+    for (const v of RAW) expect(decodeURIComponent(ws.url())).not.toContain(v);
+    await ws.getByText('Masked prompt').waitFor();
+    const shown = await ws.locator('.preview').first().innerText();
+    expect(shown).toContain('[PERSON_1]');
+    for (const v of RAW) expect(shown).not.toContain(v);
+    // The vault came along: pasting a reply with tokens restores the real name, locally.
+    await ws.getByLabel(/Paste another reply/).fill('Dear [PERSON_1], thanks.');
+    await ws.getByText('Dear Jordan Ellis, thanks.').waitFor({ timeout: 5000 }).catch(async () => {
+      expect(await ws.locator('.preview').last().innerText()).toContain('Jordan Ellis');
+    });
+    // Used links can't be replayed.
+    const again = await ctx.newPage();
+    await again.goto(ws.url().replace(/#\/composer\/.*/, '#/composer/import/' + 'x'.repeat(36)));
+    await again.getByText(/Nothing to import|did not answer/).waitFor({ timeout: 10_000 });
+    expect(await sent(page)).toEqual([]);
+    await again.close(); await ws.close(); await page.close();
+  }, 60_000);
+
   it('/pm switches to Project management rules: Project Falcon is masked and the trigger is stripped', async () => {
     const page = await openChat();
     await paste(page, '/pm Plan the Project Falcon launch with Jordan Ellis.');

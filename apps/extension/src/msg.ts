@@ -7,7 +7,24 @@ export type Req =
   | { kind: 'answerLocal'; text: string }
   | { kind: 'status' }
   | { kind: 'stats'; delta: Record<string, number> }
-  | { kind: 'signIn' };
+  | { kind: 'signIn' }
+  | { kind: 'handoff'; data: Handoff }
+  | { kind: 'takeHandoff'; id: string };
+
+/**
+ * One chat turn handed to the workspace. Masked text plus the vault for this tab: it travels extension → workspace page
+ * through chrome.storage.session and postMessage, never through a URL, and is deleted once taken.
+ */
+export interface Handoff {
+  masked: string;
+  /** The site's reply, re-masked with the vault. */
+  reply?: string;
+  vault: Record<string, string>;
+  site: string;
+  risk: number;
+  sent: boolean;
+  profileId: string | null;
+}
 
 export interface StatusRes {
   nano: NanoStatus;

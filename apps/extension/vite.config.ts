@@ -6,6 +6,9 @@ import { SITES } from './src/sites';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, resolve(__dirname, '../..'));
   const hosts = Object.keys(SITES).map((h) => `https://${h}/*`);
+  // Match patterns can't hold a port: http://localhost/* covers the dev server on any port.
+  const web = new URL(env.VITE_WEB_URL || 'http://localhost:5173');
+  const webMatch = `${web.protocol}//${web.hostname}/*`;
   const manifest = {
     manifest_version: 3,
     name: 'maskr',
@@ -16,7 +19,10 @@ export default defineConfig(({ mode }) => {
     background: { service_worker: 'background.js', type: 'module' },
     permissions: ['storage', 'offscreen', 'identity', 'clipboardWrite'],
     host_permissions: hosts,
-    content_scripts: [{ matches: hosts, js: ['content.js'], run_at: 'document_idle' }],
+    content_scripts: [
+      { matches: hosts, js: ['content.js'], run_at: 'document_idle' },
+      { matches: [webMatch], js: ['bridge.js'], run_at: 'document_start' },
+    ],
     ...(env.VITE_EXT_OAUTH_CLIENT_ID ? { oauth2: { client_id: env.VITE_EXT_OAUTH_CLIENT_ID, scopes: ['openid', 'email', 'profile'] } } : {}),
   };
   return {

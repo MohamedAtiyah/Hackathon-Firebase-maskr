@@ -148,7 +148,11 @@ Only admins can write it (see rules).
 4. Sign-in (optional; needed for team policy from Firestore and team counters): in Google Cloud console → Credentials,
    create an OAuth client of type **Chrome extension** with the extension's ID, put it in `VITE_EXT_OAUTH_CLIENT_ID`,
    rebuild. Without sign-in the extension uses Remote Config defaults and keeps counts locally.
-5. Open chatgpt.com, paste a prompt with private details. Start it with `/pm`, `/email` or `/hr` to switch rules, or pick
+5. **Open in workspace**: the review panel's button (or the chip after sending) hands the masked prompt, the latest reply
+   (masked again) and the tab's vault to the workspace as a composer session, where you restore and export it. It travels
+   through `chrome.storage.session` and a bridge content script on the workspace origin (`VITE_WEB_URL`, default
+   `http://localhost:5173`), never a URL, and each hand-off can be taken once.
+6. Open chatgpt.com, paste a prompt with private details. Start it with `/pm`, `/email` or `/hr` to switch rules, or pick
    them in the panel ("Remember for this site") or the popup.
 
 ### Tests
@@ -201,8 +205,7 @@ The first user to sign in becomes the admin of team `demo` (`VITE_TEAM_ID`); eve
 - **Remote Config publishing from the admin page** needs a Cloud Function (Admin SDK), which needs the paid Blaze plan;
   not done. Policy is published as the Firestore override above; Remote Config holds defaults only. Admins are the
   team doc's `admins` list, not a custom claim.
-- **Extension profiles** are the three presets; custom profiles made in the workspace don't reach the extension yet
-  (no `externally_connectable` bridge). "Open workspace" opens a new composer, not the current page's text.
+- **Extension profiles** are the three presets; custom profiles made in the workspace don't reach the extension yet.
 - **Not measured**: Lighthouse and axe scores, Core Web Vitals. No ESLint/Prettier config, no PWA manifest or service
   worker, no CSP/Hosting headers (the app isn't deployed to Hosting: the App Check debug token in `.env` would be built
   into the bundle). Document masking runs on the main thread, not a Web Worker. No ⌘K palette or right-hand details panel.

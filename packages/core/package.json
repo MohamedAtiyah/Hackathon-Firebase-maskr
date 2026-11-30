@@ -10,6 +10,10 @@
     "./ai": "./src/ai.ts",
     "./i18n/en.json": "./src/i18n/en.json"
   },
-  "scripts": { "test": "vitest run" },
-  "peerDependencies": { "firebase": "^13.4.0" }
+  "scripts": {
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "firebase": "^13.4.0"
+  }
 }
