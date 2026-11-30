@@ -3,7 +3,7 @@ import {
   applyProfile, decideRoute, dedupe, isForced, parseTrigger, PRESET_PROFILES, DEFAULT_POLICY, detectNames, dropCovered, detectPatterns, ENTITY_TYPES, heuristicRisk, leaks, mask, restoreParts, riskLevel, statsDelta, t, TOKEN_RE,
   type Analysis, type Entity, type EntityType, type Policy, type Vault,
 } from '@maskr/core';
-import { getSettings, siteOn, type AnswerRes, type Req, type StatusRes } from './msg';
+import { getSettings, siteOn, type AnswerRes, type Handoff, type Req, type StatusRes } from './msg';
 import { SITES } from './sites';
 import { guardedSubmit, type Editor } from './submit';
 
@@ -314,6 +314,22 @@ const h = (tag: string, props: Record<string, any> = {}, ...kids: (Node | string
   return el;
 };
 
+/** Last masked prompt Maskr sent from this tab, for "Open in workspace" after sending. */
+let lastSent = '';
+let lastRisk = 0;
+
+/** Hands the masked prompt, the latest reply (masked again) and this tab's vault to the workspace. */
+function openInWorkspace(masked: string, v: Vault, sent: boolean, risk: number) {
+  const tokens = Object.entries(v).map(([tok, value]) => ({ type: tok.slice(1).split('_')[0] as EntityType, value, source: 'manual' as const, enabled: true }));
+  const last = sent && SITE.reply ? [...document.querySelectorAll<HTMLElement>(SITE.reply)].at(-1) : undefined;
+  const data: Handoff = {
+    masked, vault: v, site: HOST, risk, sent, profileId: activeProfile()?.id ?? null,
+    reply: last?.innerText.trim() ? mask(last.innerText.trim(), tokens, v).masked : undefined,
+  };
+  send({ kind: 'handoff', data }).then(() => log('opened in workspace'), (e) => log('open in workspace failed', e));
+}
+const workspaceChip = (label: string) => chip(`${label} · Open in workspace`, () => openInWorkspace(lastSent, vault, true, lastRisk));
+
 function chip(label: string, onClick?: () => void) {
   ui.replaceChildren(h('div', { className: 'chip', textContent: label, onclick: onClick ?? null, role: 'status' }));
 }
@@ -386,6 +402,7 @@ function openPanel(el: HTMLElement, text: string, first: Analysis, pending?: Pro
       h('div', { className: 'preview', textContent: masked }),
       h('div', { className: 'row' },
         h('span', { className: 'spacer' }),
+        h('button', { textContent: 'Open in workspace', title: 'Review and restore there; nothing is sent', onclick: deliberate(() => { const r = mask(body, entities, vault); openInWorkspace(r.masked, r.vault, false, analysis.risk); }) }),
         h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: deliberate(keepLocal) }),
         h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: checking || decision.route === 'device', title: checking ? 'Gemini Nano is still checking' : decision.route === 'device' ? t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
       ),
@@ -412,7 +429,8 @@ function openPanel(el: HTMLElement, text: string, first: Analysis, pending?: Pro
     if (result === 'sent') {
       send({ kind: 'stats', delta: statsDelta(entities, 'cloud') }).catch(log);
       reviewing = false;
-      chip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
+      lastSent = res.masked; lastRisk = analysis.risk;
+      workspaceChip(`↑ ${t('badge.cloud')} · ${t('review.items', { n: entities.filter((e) => e.enabled).length })}`);
       confirmSent(before, entities);
       return;
     }
@@ -536,7 +554,7 @@ function restoreAll() {
     }
   }
   CSS.highlights.set('maskr-restored', hl);
-  if (n) chip(`● ${t('restored', { n: hl.size })}`);
+  if (n) lastSent ? workspaceChip(`● ${t('restored', { n: hl.size })}`) : chip(`● ${t('restored', { n: hl.size })}`);
 }
 new MutationObserver(() => { clearTimeout(timer); timer = window.setTimeout(restoreAll, 250); })
   .observe(document.body, { subtree: true, childList: true, characterData: true });

@@ -25,10 +25,27 @@ async function bumpLocalStats(delta: Record<string, number>) {
   await chrome.storage.local.set({ [key]: cur });
 }
 
-chrome.runtime.onMessage.addListener((msg: Req & { to?: string }, _sender, reply) => {
+const WEB = (import.meta.env.VITE_WEB_URL || 'http://localhost:5173').replace(/#.*$/, '').replace(/\/+$/, '');
+const WEB_ORIGIN = new URL(WEB).origin;
+
+chrome.runtime.onMessage.addListener((msg: Req & { to?: string }, sender, reply) => {
   if (msg.to) return false; // meant for the offscreen document
   (async () => {
     switch (msg.kind) {
+      case 'handoff': {
+        const id = crypto.randomUUID();
+        await chrome.storage.session.set({ [`handoff:${id}`]: msg.data });
+        await chrome.tabs.create({ url: `${WEB}/#/composer/import/${id}` });
+        return { ok: true };
+      }
+      case 'takeHandoff': {
+        // Only the workspace page's bridge may take a hand-off, and only once.
+        if (sender.origin !== WEB_ORIGIN) return { error: 'not the workspace' };
+        const key = `handoff:${msg.id}`;
+        const data = (await chrome.storage.session.get(key))[key];
+        await chrome.storage.session.remove(key);
+        return data ?? { error: 'not found' };
+      }
       case 'stats':
         await bumpLocalStats(msg.delta);
         return toOffscreen(msg);

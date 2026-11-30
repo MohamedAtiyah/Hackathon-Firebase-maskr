@@ -6,6 +6,7 @@ import { recordStats } from '@maskr/core/firebase';
 import { Copy, Download, Mail, MessageSquareLock, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useApp } from './ctx';
+import { Import } from './Import';
 import { db, engine, syncSession } from './fb';
 import { deleteSession, loadVault, newId, putSession, saveVault, setLastProfile, lastProfile, titleOf, type Session } from './store';
 import { Highlighted, PageHead, RiskMeter, RouteBadge, Toast, Tokens, TypeChip, useToast } from './ui';
@@ -13,6 +14,7 @@ import { Highlighted, PageHead, RiskMeter, RouteBadge, Toast, Tokens, TypeChip, 
 const STEPS = ['Write', 'Review', 'Ask', 'Restore'];
 
 export function Composer({ id }: { id?: string }) {
+  if (id === 'import') return <Import hid={location.hash.split('/')[3] ?? ''} />;
   return id ? <SessionView id={id} /> : <NewPrompt />;
 }
 
