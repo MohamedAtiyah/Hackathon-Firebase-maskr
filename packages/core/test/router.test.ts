@@ -70,3 +70,15 @@ describe('router', () => {
     expect(Object.values(delta).every((v) => typeof v === 'number')).toBe(true);
   });
 });
+
+describe('already-masked text', () => {
+  it('placeholders are never detected as private items, even if Nano says so', async () => {
+    const engine = fakeEngine('available');
+    engine.detect = vi.fn(async () => ({
+      entities: ['PERSON_1', '[ID_1]', '[PERSON_2'].map((value) => ({ type: 'PERSON' as const, value, source: 'nano' as const, enabled: true })),
+      risk: 10, reason: '',
+    }));
+    const a = await analyze('Warn [PERSON_1] (ID [ID_1]); manager [PERSON_2] agrees.', DEFAULT_POLICY, engine);
+    expect(a.entities).toEqual([]);
+  });
+});

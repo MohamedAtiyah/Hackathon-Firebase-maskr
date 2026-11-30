@@ -1,9 +1,11 @@
-import { t } from '@maskr/core';
+import { PRESET_PROFILES, t } from '@maskr/core';
 import { getSettings, todayKey, type Settings, type StatusRes } from './msg';
 import { SITES } from './sites';
 
 const $ = (id: string) => document.getElementById(id)!;
-const WEB_URL = import.meta.env.VITE_WEB_URL || 'http://localhost:5173/#/app';
+const WEB_URL = import.meta.env.VITE_WEB_URL || 'http://localhost:5173/#/composer';
+declare const __MASKR_BUILD__: string;
+$('build').textContent = `Build ${__MASKR_BUILD__}`;
 document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => (el.textContent = t(el.dataset.i18n!)));
 
 async function save(s: Settings) { await chrome.storage.local.set({ settings: s }); }
@@ -21,6 +23,13 @@ async function render() {
     l.append(cb, `${cfg.label} · ${host}`);
     return l;
   }));
+
+  const { profileId = '' } = await chrome.storage.sync.get('profileId');
+  const sel = $('profile') as HTMLSelectElement;
+  sel.replaceChildren(new Option('Team rules only', ''), ...PRESET_PROFILES.map((p) => new Option(`${p.name} (${p.trigger})`, p.id, false, p.id === profileId)));
+  sel.onchange = () => chrome.storage.sync.set({ profileId: sel.value });
+  const banner = PRESET_PROFILES.find((p) => p.id === profileId)?.banner;
+  Object.assign($('banner'), { hidden: !banner, textContent: banner ?? '' });
 
   const stats = ((await chrome.storage.local.get(todayKey()))[todayKey()] ?? {}) as Record<string, number>;
   $('today').replaceChildren(...[
@@ -46,7 +55,8 @@ async function renderStatus() {
     };
     nano.append(btn, bar);
   }
-  $('policy').textContent = `${st.policy.name} · threshold ${st.policy.risk_threshold}` +
+  const defaults = ['Default policy', 'Remote Config defaults'].includes(st.policy.name);
+  $('policy').textContent = (defaults ? 'Using defaults' : 'Team policy') + ` · ${st.policy.name} · threshold ${st.policy.risk_threshold}` +
     (st.syncedAt ? ` · ${t('popup.synced', { time: new Date(st.syncedAt).toLocaleTimeString() })}` : '');
   const user = $('user');
   if (st.user) user.textContent = st.user;
@@ -57,6 +67,11 @@ async function renderStatus() {
   }
 }
 
+$('clear').onclick = async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id) chrome.tabs.sendMessage(tab.id, { kind: 'clearVault' }).catch(() => {});
+  ($('clear') as HTMLButtonElement).textContent = 'Vault cleared';
+};
 $('open').onclick = () => chrome.tabs.create({ url: WEB_URL });
 render();
 renderStatus();

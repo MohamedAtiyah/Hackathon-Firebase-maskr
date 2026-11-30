@@ -85,8 +85,8 @@ export interface Team {
 /** First user to sign in creates the team as admin; later users join as members. */
 export async function ensureTeam(db: Firestore, uid: string, teamId = TEAM_ID): Promise<{ team: Team; role: 'admin' | 'member' }> {
   const ref = doc(db, 'teams', teamId);
-  const snap = await getDoc(ref).catch(() => null);
-  if (!snap?.exists()) {
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
     const team = { name: 'Demo team', admins: [uid], members: [uid] };
     await setDoc(ref, team);
     return { team, role: 'admin' };

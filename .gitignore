@@ -8,3 +8,4 @@ dist/
 .DS_Store
 service-account*.json
 .claude/
+dist-e2e/

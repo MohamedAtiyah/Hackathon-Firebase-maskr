@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm -w @maskr/core test",
+    "test": "npm -w @maskr/core test && npm -w @maskr/extension test",
     "dev": "npm -w @maskr/web run dev",
     "build": "npm -w @maskr/web run build && npm -w @maskr/extension run build",
     "build:web": "npm -w @maskr/web run build",

@@ -5,26 +5,32 @@ export interface SiteConfig {
   input: string;
   send: string | null;
   reply: string;
+  /** The user's own sent messages, to confirm what the site received. */
+  userMsg?: string;
 }
 
 export const SITES: Record<string, SiteConfig> = {
   'chatgpt.com': {
     label: 'ChatGPT',
-    input: '#prompt-textarea, div[contenteditable="true"].ProseMirror, textarea',
-    send: 'button[data-testid="send-button"], #composer-submit-button',
+    // Only the visible ProseMirror editor; ChatGPT also has a hidden <textarea> that must never be targeted.
+    input: 'div.ProseMirror[contenteditable="true"], #prompt-textarea[contenteditable="true"]',
+    send: 'button[data-testid="send-button"], button[aria-label="Send prompt"], #composer-submit-button',
     reply: '[data-message-author-role="assistant"]',
+    userMsg: '[data-message-author-role="user"]',
   },
   'gemini.google.com': {
     label: 'Gemini',
     input: 'rich-textarea div[contenteditable="true"], div.ql-editor[contenteditable="true"]',
     send: 'button.send-button, button[aria-label*="Send" i]',
     reply: 'model-response, message-content',
+    userMsg: 'user-query',
   },
   'claude.ai': {
     label: 'Claude',
     input: 'div.ProseMirror[contenteditable="true"]',
     send: 'button[aria-label="Send message" i], button[aria-label*="Send" i]',
     reply: '.font-claude-response, .font-claude-message, [data-is-streaming]',
+    userMsg: '[data-testid="user-message"]',
   },
   'mail.google.com': {
     label: 'Gmail',

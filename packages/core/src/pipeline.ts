@@ -1,8 +1,9 @@
 import { assertMasked, mask, restoreParts, type Part, type Vault } from './mask';
 import type { Detection } from './nano';
-import { dedupe, detectPatterns } from './patterns';
+import { dedupe, detectNames, detectPatterns, dropCovered } from './patterns';
+import { isForced } from './profiles';
 import { decideRoute, heuristicRisk, type RouteDecision } from './router';
-import type { Entity, InferenceSourceLabel, Policy, UserMode } from './types';
+import { ENTITY_TYPES, type Entity, type InferenceSourceLabel, type Policy, type UserMode } from './types';
 
 export type NanoStatus = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
@@ -29,14 +30,18 @@ export interface Analysis {
   detector: 'nano' | 'patterns';
 }
 
+// Nano can read a placeholder as a name ("PERSON_1"), which would wrap it twice: [[PERSON_1]].
+const PLACEHOLDER = new RegExp(`\\b(?:${ENTITY_TYPES.join('|')})_\\d+\\b`);
+
 export async function analyze(text: string, policy: Policy, engine: Engine): Promise<Analysis> {
   const patterns = detectPatterns(text, policy.custom_terms);
-  const allowed = (e: Entity) => policy.entity_types_enabled.includes(e.type) || e.source === 'custom';
+  const allowed = (e: Entity) => !PLACEHOLDER.test(e.value) && (policy.entity_types_enabled.includes(e.type) || e.source === 'custom');
   let nano: Detection | null = null;
   if ((await engine.nanoStatus().catch(() => 'unavailable')) === 'available') {
     nano = await engine.detect(text, policy).catch((err) => (console.warn('maskr: Nano detection failed', err), null));
   }
-  const entities = dedupe([...patterns, ...(nano?.entities ?? [])]).filter(allowed);
+  // Name check goes last so Nano's types (e.g. PLACE) win over its PERSON guesses.
+  const entities = dropCovered(dedupe([...patterns, ...(nano?.entities ?? []), ...detectNames(text)]).filter(allowed), text);
   if (!nano) return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
   return { entities, risk: nano.risk, reason: nano.reason, detector: 'nano' };
 }
@@ -61,7 +66,7 @@ export async function run(
   mode: UserMode,
   engine: Engine,
 ): Promise<RunResult> {
-  const decision = decideRoute(analysis.risk, policy.risk_threshold, mode);
+  const decision = decideRoute(analysis.risk, policy.risk_threshold, mode, isForced(entities, policy));
   if (decision.route === 'device') {
     if ((await engine.nanoStatus().catch(() => 'unavailable')) !== 'available') {
       return { decision, cloudSaw: null, vault: {}, answer: null, parts: [], restoredCount: 0, error: 'nano_unavailable' };

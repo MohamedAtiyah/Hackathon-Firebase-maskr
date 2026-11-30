@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import { resolve } from 'node:path';
+import { BUILD } from './build-id';
 import { SITES } from './src/sites';
 
 export default defineConfig(({ mode }) => {
@@ -19,6 +20,7 @@ export default defineConfig(({ mode }) => {
     ...(env.VITE_EXT_OAUTH_CLIENT_ID ? { oauth2: { client_id: env.VITE_EXT_OAUTH_CLIENT_ID, scopes: ['openid', 'email', 'profile'] } } : {}),
   };
   return {
+    define: { __MASKR_BUILD__: JSON.stringify(BUILD) },
     envDir: '../..',
     build: {
       outDir: 'dist',

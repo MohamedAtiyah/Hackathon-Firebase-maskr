@@ -22,6 +22,10 @@ export interface Policy {
   custom_terms: CustomTerm[];
   detection_prompt_version: string;
   cloud_model: string;
+  /** Any detected item of these types keeps the prompt on the device. */
+  forced_on_device_types?: EntityType[];
+  /** Shown in the extension and workspace when set. */
+  banner?: string;
   updatedAt?: number;
 }
 

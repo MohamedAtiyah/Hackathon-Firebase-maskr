@@ -23,7 +23,8 @@ const PROMPTS: Record<string, (types: string, text: string) => string> = {
 Allowed types: ${types}.
 PERSON = people's names. ID = employee, passport, account or national ID numbers. MONEY = salaries and amounts.
 HEALTH = medical conditions, injuries, treatments. PLACE = towns, cities, addresses. CODENAME = internal project or team names.
-Copy each value exactly as it appears in the TEXT.
+List EVERY person's name, including managers, colleagues and family members, and every health detail (injuries, surgeries, conditions).
+Copy each value exactly as it appears in the TEXT, including currency symbols.
 Then give "risk" from 0 to 100: how likely the text could still identify a real person AFTER every item is replaced by a placeholder
 (think: rare circumstances, events, dates, small places, combinations of facts). Give a one-sentence "reason".
 Reply only with JSON: {"entities":[{"type":"...","value":"..."}],"risk":0,"reason":"..."}.

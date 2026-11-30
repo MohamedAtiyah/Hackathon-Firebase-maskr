@@ -6,7 +6,8 @@ service cloud.firestore {
     function isAdmin(teamId) { return request.auth != null && request.auth.uid in team(teamId).admins; }
 
     match /teams/{teamId} {
-      allow read: if isMember(teamId);
+      // Any signed-in user may read the team doc (name and uids): ensureTeam() must see it exists to join it.
+      allow read: if request.auth != null;
       // First signed-in user creates the team as its only admin.
       allow create: if request.auth != null
         && request.resource.data.admins == [request.auth.uid]
@@ -41,6 +42,18 @@ service cloud.firestore {
         allow read: if isMember(teamId);
         allow create, update: if isMember(teamId) && incrementOnly();
       }
+    }
+
+    // Each user's own data: counts/metadata and rule profiles. Key allowlists keep text out.
+    match /users/{uid}/sessions/{id} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['kind','createdAt','profileId','route','riskScore','countsByType','sentToCloudCount','leakFlag','model','updatedAt']);
+    }
+    match /users/{uid}/profiles/{id} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['id','name','icon','color','entities','customTerms','threshold','forcedOnDevice','banner','trigger']);
     }
   }
 }

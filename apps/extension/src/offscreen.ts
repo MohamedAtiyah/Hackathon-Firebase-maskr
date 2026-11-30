@@ -5,7 +5,7 @@ import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithCredential }
 import type { StatusRes } from './msg';
 
 const { app, db } = initFirebase({ extension: true });
-const engine = createEngine(app);
+const engine = createEngine(app, { extension: true });
 const auth = getAuth(app);
 let policy: Policy = DEFAULT_POLICY;
 let syncedAt: number | null = null;
@@ -25,7 +25,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   (async () => {
     switch (msg.kind) {
       case 'analyze':
-        return analyze(msg.text, policy, engine);
+        return analyze(msg.text, msg.policy ?? policy, engine);
       case 'answerLocal':
         if ((await engine.nanoStatus()) !== 'available') return { error: 'nano_unavailable' };
         return engine.answerOnDevice(msg.text);
