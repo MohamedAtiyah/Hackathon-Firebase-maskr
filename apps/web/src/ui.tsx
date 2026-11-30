@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 
 export const Logo = () => (
   <a className="logo" href="#/" aria-label="maskr home">
-    <img src="/logo.svg" width="22" height="22" alt="" />
+    <img src={`${import.meta.env.BASE_URL}logo.svg`} width="22" height="22" alt="" />
     <span>maskr</span>
   </a>
 );

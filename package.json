@@ -12,7 +12,8 @@
     "dev": "npm -w @maskr/web run dev",
     "build": "npm -w @maskr/web run build && npm -w @maskr/extension run build",
     "build:web": "npm -w @maskr/web run build",
-    "build:ext": "npm -w @maskr/extension run build"
+    "build:ext": "npm -w @maskr/extension run build",
+    "build:pages": "VITE_BASE=/Hackathon-Firebase-maskr/ VITE_APPCHECK_DEBUG_TOKEN= npm -w @maskr/web run build"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",
