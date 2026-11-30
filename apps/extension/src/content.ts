@@ -137,16 +137,41 @@ function editorFor(el: HTMLElement): Editor {
 // Editors and the site's own state catch up asynchronously; two frames plus 300ms.
 const settle = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 300))));
 
+/** Patterns and the name check, right here in the page: instant, so the panel never waits on Nano to show items. */
+function localAnalysis(text: string): Analysis {
+  const entities = dropCovered(dedupe([...detectPatterns(text, policy.custom_terms), ...detectNames(text)]), text)
+    .filter((e) => !TOKEN_ONLY.test(e.value) && (policy.entity_types_enabled.includes(e.type) || e.source === 'custom'));
+  return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
+}
+
+/** Full check in the offscreen document (patterns + Gemini Nano). Nano can take a while on its first run. */
 async function analyze(text: string): Promise<Analysis> {
-  const res = await send<Analysis | { error: string }>({ kind: 'analyze', text, policy }).catch((e) => ({ error: String(e) }));
+  const t0 = performance.now();
+  const res = await send<Analysis | { error: string }>({ kind: 'analyze', text, policy }, 45_000).catch((e) => ({ error: String(e) }));
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
   if (!('error' in res)) {
-    log(`analyze: ${res.detector}, ${res.entities.length} items [${res.entities.map((e) => e.type)}], risk ${res.risk}`);
+    res.entities = res.entities.filter((e) => !TOKEN_ONLY.test(e.value)); // placeholders Maskr put there aren't new items
+    log(`analyze: ${res.detector}, ${res.entities.length} items [${res.entities.map((e) => e.type)}], risk ${res.risk}, ${secs}s`);
     return res;
   }
-  // Extension pages unreachable: still mask with patterns, never send raw.
-  log('analyze fell back to local patterns:', res.error);
-  const entities = dropCovered(dedupe([...detectPatterns(text, policy.custom_terms), ...detectNames(text)]), text);
-  return { entities, risk: heuristicRisk(entities), reason: '', detector: 'patterns' };
+  // Extension pages unreachable or too slow: still mask with patterns, never send raw.
+  log(`analyze fell back to local patterns after ${secs}s:`, res.error);
+  return localAnalysis(text);
+}
+
+/**
+ * Shows the panel with the instant pattern matches while Nano checks, then merges Nano's items and risk in.
+ * When patterns find nothing it waits for Nano, so a clean prompt can still go straight through.
+ */
+async function check(el: HTMLElement, text: string, onClean: (a: Analysis) => unknown) {
+  const trig = useTrigger(text);
+  const local = localAnalysis(trig.text);
+  const full = analyze(trig.text);
+  if (local.entities.length || trig.profile) return openPanel(el, text, local, full);
+  const a = await full;
+  // A trigger must be stripped, so the box always goes through the panel.
+  if (!a.entities.length && route(a).route === 'cloud') return onClean(a);
+  openPanel(el, text, a);
 }
 
 async function intercept(e: Event, el: HTMLElement) {
@@ -175,17 +200,12 @@ async function review(el: HTMLElement) {
   reviewing = true;
   chip(t('composer.analyzing'));
   const text = readText(el);
-  const trig = useTrigger(text);
-  const analysis = await analyze(trig.text);
-  // Placeholders Maskr already put there aren't new private items.
-  analysis.entities = analysis.entities.filter((e) => !TOKEN_ONLY.test(e.value));
-  // A trigger must be stripped, so the box always goes through the panel.
-  if (!trig.profile && !analysis.entities.length && route(analysis).route === 'cloud') {
+  await check(el, text, async (a) => {
     const result = SITE.send ? await guardedSubmit(editorFor(el), text, [], policy.custom_terms, settle) : 'mismatch';
     log(`clean prompt: ${result}`);
     if (result === 'sent') return done();
-  }
-  openPanel(el, text, analysis);
+    openPanel(el, text, a);
+  });
 }
 
 const TOKEN_ONLY = /^\[[A-Z]+_\d+\]$/;
@@ -199,6 +219,7 @@ function useTrigger(text: string) {
 }
 
 function done() {
+  panelSeq++;
   reviewing = false;
   ui.replaceChildren();
 }
@@ -253,12 +274,7 @@ window.addEventListener('paste', (e) => {
 }, true);
 
 async function reviewPaste(el: HTMLElement) {
-  const text = readText(el);
-  const trig = useTrigger(text);
-  const a = await analyze(trig.text);
-  a.entities = a.entities.filter((e) => !TOKEN_ONLY.test(e.value));
-  if (!trig.profile && !a.entities.length && route(a).route === 'cloud') return done();
-  openPanel(el, text, a);
+  await check(el, readText(el), done);
 }
 
 // ---------- UI (shadow DOM, design tokens) ----------
@@ -309,20 +325,33 @@ function highlighted(text: string, entities: Entity[]) {
 }
 
 /** `text` is the whole box as written. Nothing in it changes until "Send masked". */
-function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
+let panelSeq = 0;
+/** `pending`: Nano's result, still coming. Send masked stays off until it arrives (or times out). */
+function openPanel(el: HTMLElement, text: string, first: Analysis, pending?: Promise<Analysis>) {
   reviewing = true;
+  const seq = ++panelSeq;
+  let analysis = first;
+  let checking = !!pending;
   // `text` is the box as written (compared before sending); `body` is what gets masked, without a rules trigger.
   const body = parseTrigger(text).text;
   let sending = false;
-  let entities: Entity[] = analysis.entities.map((e) => ({ ...e }));
+  let entities: Entity[] = first.entities.map((e) => ({ ...e }));
   // Ignore clicks that arrive right after opening (e.g. the second half of a double-click on the chip).
   const openedAt = performance.now();
   const deliberate = (fn: () => void) => () => { if (performance.now() - openedAt > 400) fn(); };
-  const decision = route(analysis);
   const profile = activeProfile();
-  const level = riskLevel(analysis.risk, policy.risk_threshold);
+  pending?.then((full) => {
+    if (seq !== panelSeq) return; // panel closed or replaced meanwhile
+    // Keep the user's ticks; add what Nano found that patterns didn't.
+    entities = dedupe([...entities, ...full.entities.filter((n) => !entities.some((e) => e.value === n.value))]);
+    analysis = { ...full, entities };
+    checking = false;
+    render();
+  });
 
   const render = (answer?: Node) => {
+    const decision = route({ ...analysis, entities });
+    const level = riskLevel(analysis.risk, policy.risk_threshold);
     const { masked } = mask(body, entities, vault);
     const items = entities.map((e, i) => h('label', { className: 'item' },
       h('input', { type: 'checkbox', checked: e.enabled, onchange: () => { entities[i] = { ...e, enabled: !e.enabled }; render(); } }),
@@ -346,7 +375,8 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
       ),
       rulesPicker(el, text, profile),
       policy.banner || profile?.banner ? h('div', { className: 'warn', textContent: policy.banner || profile!.banner! }) : null,
-      analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
+      checking ? h('div', { className: 'muted', role: 'status', textContent: 'Checking with Gemini Nano on this device… pattern matches shown so far.' })
+        : analysis.detector === 'patterns' ? h('div', { className: 'warn', textContent: t('patternsOnly') }) : null,
       h('div', { className: 'muted', textContent: t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) }),
       h('div', {}, ...items),
       h('div', { className: 'row' }, addInput, addType, h('button', { textContent: t('review.add'), onclick: add })),
@@ -357,7 +387,7 @@ function openPanel(el: HTMLElement, text: string, analysis: Analysis) {
       h('div', { className: 'row' },
         h('span', { className: 'spacer' }),
         h('button', { textContent: t('review.keep'), className: decision.route === 'device' ? 'primary' : '', onclick: deliberate(keepLocal) }),
-        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: decision.route === 'device', title: decision.route === 'device' ? t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
+        h('button', { textContent: t('review.send'), className: decision.route === 'cloud' ? 'primary' : '', disabled: checking || decision.route === 'device', title: checking ? 'Gemini Nano is still checking' : decision.route === 'device' ? t(`route.reason.${decision.reason}`, { risk: analysis.risk, threshold: policy.risk_threshold }) : '', onclick: deliberate(sendOnce) }),
       ),
       answer ?? null,
     ));
@@ -424,9 +454,8 @@ function rulesPicker(el: HTMLElement, text: string, current: ReturnType<typeof a
       await chrome.storage.sync.set({ siteProfiles: { ...(siteProfiles as object), [HOST]: sel.value } });
     }
     applyRules();
-    const a = await analyze(parseTrigger(text).text);
-    a.entities = a.entities.filter((e) => !TOKEN_ONLY.test(e.value));
-    openPanel(el, text, a);
+    const body = parseTrigger(text).text;
+    openPanel(el, text, localAnalysis(body), analyze(body));
   };
   return h('div', { className: 'row' }, h('span', { className: 'muted', textContent: 'Rules' }), sel,
     h('label', { className: 'muted' }, remember, 'Remember for this site'));
