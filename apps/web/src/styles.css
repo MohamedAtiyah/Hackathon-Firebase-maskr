@@ -105,6 +105,7 @@ progress { inline-size: 100%; accent-color: var(--primary); }
 .demo-row:last-child { border: 0; }
 .video { aspect-ratio: 16 / 9; border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--surface-2); display: grid; place-items: center; color: var(--muted); overflow: hidden; }
 .video iframe { inline-size: 100%; block-size: 100%; border: 0; }
+.video video { inline-size: 100%; block-size: 100%; object-fit: contain; }
 table { border-collapse: separate; border-spacing: 0; inline-size: 100%; border: 1px solid var(--border); border-radius: var(--r-card); overflow: hidden; }
 th, td { text-align: start; padding: var(--s2) var(--s3); border-block-end: 1px solid var(--border); }
 tr:last-child td { border: 0; }
